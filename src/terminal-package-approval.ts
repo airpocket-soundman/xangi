@@ -6,6 +6,7 @@ import {
   validateAnswer,
   type UserInputRequest,
   type UserInputAnswer,
+  type UserInputResult,
 } from './user-input.js';
 
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$/;
@@ -170,13 +171,15 @@ export async function approveTerminalPackages(
   const timer = setTimeout(() => controller.abort(), waitMs);
   let answer: UserInputAnswer;
   try {
-    answer = await Promise.race([
+    const result: UserInputResult = await Promise.race([
       ask(scope, 'web', question, controller.signal, async () => undefined),
       cancelled,
     ]);
     if (controller.signal.aborted || now() >= proposal.expiresAt)
       throw new ValidationError('承認の有効期限が切れました。追加は実行していません。');
-    answer = validateAnswer(question, answer);
+    if ('unavailable' in result)
+      throw new ValidationError('ユーザーの確認を受け付けられませんでした。追加は実行していません。');
+    answer = validateAnswer(question, result);
   } finally {
     clearTimeout(timer);
     controller.signal.removeEventListener('abort', cancelWait);
