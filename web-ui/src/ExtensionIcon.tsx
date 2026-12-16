@@ -1,5 +1,9 @@
 // Small shared vector icons: no uploaded assets or full icon-library bundle.
 const paths: Record<string, string> = {
+  'xangi-voice-input': 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0V5 M5 10v2a7 7 0 0 0 14 0v-2 M12 19v3 M8 22h8',
+  'xangi-workbench': 'M3 4h18v16H3z M3 8h18 M11 8v12 M6 6h1 M9 6h1',
+  'xangi-browser': 'M3 4h18v16H3z M3 9h18 M6 6.5h1 M9 6.5h1 M13 6.5h5',
+
   'xangi-mail': 'M3 5h18v14H3z m0 0 9 8 9-8',
   'xangi-tasks': 'm3 6 2 2 3-4 M11 6h10 M3 13l2 2 3-4 M11 13h10 M3 20h5 M11 20h10',
   'xangi-terminal': 'M3 4h18v16H3z m4 4 4 4-4 4 m6 0h4',

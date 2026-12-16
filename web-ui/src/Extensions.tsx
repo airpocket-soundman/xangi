@@ -6,6 +6,7 @@ import { getJson, requestJson } from './api';
 import { openSetupSession } from './extensionSetup';
 
 interface ExtensionEntry {
+  community?: boolean;
   id: string;
   displayName: string;
   description?: string;
@@ -27,6 +28,45 @@ interface ExtensionEntry {
     license?: string;
   };
 }
+
+// Community candidates are shown without linking, cloning, or starting services.
+const COMMUNITY_EXTENSIONS: ExtensionEntry[] = [
+  {
+    id: 'xangi-workbench',
+    displayName: 'xangi-workbench',
+    description:
+      'チャット・ターミナル・ブラウザを分割表示するWorkbench（旧Workspace）。開発中のコミュニティ拡張です。',
+    permissions: ['Web UI内で作業パネルを表示', '共有ターミナルでシェルとコマンドを実行'],
+    capabilities: ['workbench', 'terminal'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: true,
+    statusKnown: true,
+    actionsAvailable: true,
+    community: true,
+    setupRepositoryUrl: 'https://github.com/airpocket-soundman/xangi-workbench',
+  },
+  {
+    id: 'xangi-browser',
+    displayName: 'xangi-browser',
+    description:
+      'ユーザーとエージェントが同じブラウザを表示・操作する、開発中のコミュニティ拡張です。',
+    permissions: [
+      'ブラウザでWebページへアクセス・操作',
+      'ブラウザのログイン状態とプロファイルを保存',
+    ],
+    capabilities: ['browser'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: true,
+    statusKnown: true,
+    actionsAvailable: true,
+    community: true,
+    setupRepositoryUrl: 'https://github.com/airpocket-soundman/xangi-browser',
+  },
+];
 
 interface ExtensionsResponse {
   extensions: ExtensionEntry[];
@@ -77,7 +117,15 @@ export function Extensions() {
     setLoading(true);
     try {
       const result = await getJson<ExtensionsResponse>('/api/extensions');
-      setExtensions(result.extensions);
+      setExtensions([
+        ...result.extensions.map((entry) => {
+          const candidate = COMMUNITY_EXTENSIONS.find((item) => item.id === entry.id);
+          return candidate ? { ...candidate, ...entry, setupRepositoryUrl: entry.setupRepositoryUrl, community: true } : entry;
+        }),
+        ...COMMUNITY_EXTENSIONS.filter(
+          (candidate) => !result.extensions.some((entry) => entry.id === candidate.id)
+        ),
+      ]);
       setCatalogWarning(result.degraded || result.issues.length > 0);
       setError('');
     } catch (cause) {
@@ -142,7 +190,7 @@ export function Extensions() {
       <main className="extensions-content">
         <header className="extensions-header">
           <div>
-            <p className="extensions-kicker">Official extension catalog</p>
+            <p className="extensions-kicker">Extension catalog</p>
             <h1>Extensions</h1>
             <p>xangiへ機能を追加します。カタログまたは公開GitHubリポジトリから選べます。</p>
           </div>
@@ -357,7 +405,7 @@ export function Extensions() {
                             <a href={extension.setupRepositoryUrl} target="_blank" rel="noreferrer">
                               {new URL(extension.setupRepositoryUrl).pathname.slice(1)}
                             </a>{' '}
-                            · 公式catalog
+                            · {extension.community ? 'コミュニティ（開発中）' : '公式catalog'}
                           </dd>
                         </div>
                       ) : null}
