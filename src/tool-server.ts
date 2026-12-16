@@ -41,6 +41,7 @@ import { executeRuntimeSettingsCommand } from './runtime-settings-command.js';
 import type { Scheduler } from './scheduler.js';
 import { listExtensions, runExtensionAction, type ExtensionAction } from './extensions.js';
 import { executeExtensionRequest } from './extension-request.js';
+import { approveTerminalPackages } from './terminal-package-approval.js';
 import { updateExtension } from './extension-update.js';
 import { finalizeDevelopmentExtensionUninstall } from './extension-catalog.js';
 import { executeProgressCardCommand } from './progress-card-command.js';
@@ -220,6 +221,8 @@ async function executeCommand(
     return results.length ? results.join('\n') : 'No extensions linked';
   } else if (command === 'extension_request') {
     return executeExtensionRequest(flags);
+  } else if (command === 'terminal_package_approval') {
+    return approveTerminalPackages(flags, context);
   } else if (command === 'extension_update') {
     if (!runtimeConfig) {
       throw new ValidationError('extension_update is not available on this instance');

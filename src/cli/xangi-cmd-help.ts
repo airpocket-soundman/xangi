@@ -331,6 +331,16 @@ export const XANGI_CMD_HELP_ENTRIES: XangiCmdHelpEntry[] = [
     ],
   },
   {
+    name: 'terminal_package_approval',
+    topic: 'extension',
+    summary:
+      'Confirm an immutable terminal package request in the current Web Chat before execution',
+    usage: 'xangi tool terminal_package_approval --id <terminal-id> --request <request-id>',
+    notes: [
+      'Uses the current Web Chat user response; agent flags cannot replace user confirmation.',
+    ],
+  },
+  {
     name: 'extension_uninstall',
     topic: 'extension',
     summary: 'Stop and unlink an extension in the current instance, then verify the result',
