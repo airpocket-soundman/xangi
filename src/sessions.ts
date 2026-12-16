@@ -1,3 +1,4 @@
+import { sessionExecutionOrigin } from './session-source.js';
 import { migrateTeamState } from './team-migration.js';
 import {
   SECRET_PREFIX,
@@ -93,6 +94,8 @@ export interface SessionEntry {
   platform: string; // 'discord' | 'slack' | 'web'
   contextKey: string; // channelId or 'web-chat'
   scope: SessionScope;
+  executionOrigin?: 'manual' | 'automation';
+  parentAppSessionId?: string;
   bootId: string;
   createdAt: string;
   updatedAt: string;
@@ -117,9 +120,10 @@ export interface SessionEntry {
   workspacePath?: string;
   /** Web UI上の論理Project。workspaceやディレクトリとは独立している。 */
   projectId?: string;
+  webLinked?: boolean;
   selectedAgentId?: string;
   agentBindingKey?: string;
-  selectedAgentConfig?: import('./web-projects.js').WebProject;
+  selectedAgentConfig?: import('./project-catalog.js').SharedAgent;
   /** xangi間HTTP会話で、このセッションに対応する送信元instance。 */
   interAgentPeerId?: string;
   /** 最後に完了したturn時点のprovider context使用量。 */
@@ -145,9 +149,10 @@ interface SessionSnapshotOptions {
   workspaceId?: string;
   workspacePath?: string;
   projectId?: string;
+  webLinked?: boolean;
   selectedAgentId?: string;
   agentBindingKey?: string;
-  selectedAgentConfig?: import('./web-projects.js').WebProject;
+  selectedAgentConfig?: import('./project-catalog.js').SharedAgent;
 }
 
 let sessionsPath: string | null = null;
@@ -296,7 +301,7 @@ function saveSessionsToFile(): void {
         Object.entries(data.activeByContext).filter(([, id]) => !isSecretSession(id))
       ),
     };
-    writeFileSync(path, JSON.stringify(persistent, null, 2) + '\n', 'utf-8');
+    writeFileSync(path, JSON.stringify(persistent) + '\n', 'utf-8');
   } catch (err) {
     console.error('[xangi] Failed to save sessions:', err);
   }
@@ -468,6 +473,8 @@ export function createWebSession(
     backend?: string;
     resumedFromSessionId?: string;
     interAgentPeerId?: string;
+    executionOrigin?: 'manual' | 'automation';
+    parentAppSessionId?: string;
     secret?: boolean;
   } & SessionSnapshotOptions = {}
 ): string {
@@ -485,6 +492,11 @@ export function createWebSession(
     title: opts.title || '',
     platform: 'web',
     scope: 'interactive',
+    executionOrigin:
+      sessionExecutionOrigin(data.sessions[opts.parentAppSessionId || '']) === 'automation'
+        ? 'automation'
+        : opts.executionOrigin || 'manual',
+    parentAppSessionId: opts.parentAppSessionId,
     agent: opts.backend ? { backend: opts.backend } : undefined,
     resumedFromSessionId: opts.resumedFromSessionId,
     externalSourceSessionId,
@@ -529,6 +541,7 @@ export function createSession(
     workspaceId: opts.workspaceId,
     workspacePath: opts.workspacePath,
     projectId: opts.projectId,
+    webLinked: opts.webLinked,
     selectedAgentId: opts.selectedAgentId,
     agentBindingKey: opts.agentBindingKey,
     selectedAgentConfig: opts.selectedAgentConfig,
@@ -658,6 +671,18 @@ export function updateSessionProject(appSessionId: string, projectId?: string): 
   const entry = data.sessions[appSessionId];
   if (!entry || entry.platform !== 'web') return false;
   entry.projectId = projectId;
+  entry.updatedAt = new Date().toISOString();
+  saveSessionsToFile();
+  return true;
+}
+
+export function updateSessionAgentBindingKey(
+  appSessionId: string,
+  agentBindingKey: string
+): boolean {
+  const entry = data.sessions[appSessionId];
+  if (!entry) return false;
+  entry.agentBindingKey = agentBindingKey;
   entry.updatedAt = new Date().toISOString();
   saveSessionsToFile();
   return true;

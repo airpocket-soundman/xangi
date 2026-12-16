@@ -1,10 +1,27 @@
+import { resolveDiscordSettingsChannelId } from './discord/thread-context.js';
+import { createParentInstanceToolClient } from './agent-connection-instance-tools.js';
+import { installDedicatedAgentSettingsReceiver } from './agent-connection-settings.js';
+import { discoverBackendModels } from './backend-models.js';
+import { installDedicatedDiscordWorkWorker } from './agent-connection-work.js';
+import { installAgentConnectionScheduleWorker } from './agent-connection-schedules.js';
+import {
+  acceptsWorkChannelMessage,
+  readWorkChannelAgent,
+  workChannelConnection,
+  type ConnectionRoute,
+  type WorkChannel,
+} from './agent-work-channel-routing.js';
+import { ProjectCatalog } from './project-catalog.js';
+import { WebProjectError } from './web-projects.js';
+import { AgentConnectionStore } from './agent-connections.js';
+import { AgentConnectionRuntimes } from './agent-connection-runtime.js';
 import type { PlatformCompletionRefs } from './platform-completion.js';
 import { Client, GatewayIntentBits, Events, Partials, REST, Routes } from 'discord.js';
 import { loadConfig } from './config.js';
 import { getBackendDisplayName } from './agent-runner.js';
 import { BackendResolver } from './backend-resolver.js';
 import { DynamicRunnerManager } from './dynamic-runner.js';
-import { loadSkills } from './skills.js';
+import { loadSkills, loadRegisteredSkillCatalog } from './skills.js';
 import { startSlackBot, isSlackConversationBusy, type SlackRemoteInputBridge } from './slack.js';
 import { listDiscordSettingsChannels, type SettingsChannelListers } from './settings-channels.js';
 import { initSettings, loadSettings } from './settings.js';
@@ -42,17 +59,25 @@ import { runShutdownCleanup, XANGI_SHUTDOWN_TIMEOUT_MS } from './shutdown.js';
 import { processManager } from './process-manager.js';
 import { getSelfLifecyclePermission } from './self-lifecycle.js';
 import { loadStoredSecrets } from './setup/runtime-secrets.js';
+import { antigravityAuthStartupMessage } from './antigravity-auth.js';
 import { applySetupRuntimeEnvFromProcess } from './installer/runtime-config.js';
 import { acquireDataDirLock } from './data-dir-lock.js';
 import { startPlatformWithRetry } from './platform-startup-retry.js';
 import { discordChannelUrl, type ExternalChatUrlResolvers } from './external-chat-link.js';
 import { startAutostartExtensions, stopManagedExtensions } from './extensions.js';
-loadRuntimeEnvFile();
-await applySetupRuntimeEnvFromProcess();
-await loadStoredSecrets();
+const connectionWorker = Boolean(process.env.XANGI_AGENT_CONNECTION_ID);
+if (connectionWorker) {
+  // Never reload the parent env file/secrets and reconnect its shared Bots.
+  process.on('disconnect', () => process.kill(process.pid, 'SIGTERM'));
+} else {
+  loadRuntimeEnvFile();
+  await applySetupRuntimeEnvFromProcess();
+  await loadStoredSecrets();
+}
 
 async function main() {
   const config = loadConfig();
+  if (connectionWorker) installDedicatedDiscordWorkWorker();
   const workdir = realpathSync(resolve(config.agent.config.workdir || process.cwd()));
   config.agent.config.workdir = workdir;
   const slackRemoteInputRef: { current?: SlackRemoteInputBridge } = {};
@@ -62,6 +87,7 @@ async function main() {
   const destinationLabelResolverRef: {
     current?: (platform: Platform, destinationId: string) => string | undefined;
   } = {};
+  let discordScheduleSettingsChannelId: ((channelId: string) => string | undefined) | undefined;
   const settingsChannelListers: SettingsChannelListers = {};
   const externalChatUrlResolvers: ExternalChatUrlResolvers = {};
   const platformStartupTasks: Promise<void>[] = [];
@@ -119,6 +145,8 @@ async function main() {
   console.log(
     `[xangi] Using ${backendName} as agent backend (platform: ${config.agent.platform ?? 'all'})`
   );
+  const antigravityAuthMessage = antigravityAuthStartupMessage(config.agent.backend);
+  if (antigravityAuthMessage) console.log(antigravityAuthMessage);
 
   // スキルを読み込み（`/skill` 再読込と共有する可変参照）
   const skillsRef: SkillsRef = { current: loadSkills(workdir) };
@@ -134,13 +162,29 @@ async function main() {
   // 新規 web セッションが古い in-memory state で上書き消去）。
   const releaseDataDirLock = await acquireDataDirLock(dataDir);
 
+  const connections = connectionWorker ? [] : await new AgentConnectionStore(dataDir).read();
+  const connectionRoutes: ConnectionRoute[] = connectionWorker
+    ? JSON.parse(process.env.XANGI_CONNECTION_WORK_CHANNEL_ROUTES || '[]')
+    : connections;
+  const routeDataDir = process.env.XANGI_CONNECTION_PARENT_DATA_DIR || dataDir;
+  const ownConnectionId = process.env.XANGI_AGENT_CONNECTION_ID;
+  const dedicatedAgentId = process.env.XANGI_CONNECTION_AGENT_ID;
+  const acceptsWorkMessage = (platform: WorkChannel['platform'], channelId: string) =>
+    acceptsWorkChannelMessage(routeDataDir, connectionRoutes, platform, channelId, ownConnectionId);
+  const isAssignedWorker = (platform: WorkChannel['platform'], channelId: string) =>
+    Boolean(
+      dedicatedAgentId &&
+      readWorkChannelAgent(routeDataDir, platform, channelId) === dedicatedAgentId &&
+      workChannelConnection(connectionRoutes, platform, dedicatedAgentId)?.id === ownConnectionId
+    );
+
   // 設定を初期化（dataDir 配下の settings.json を使用）
   initSettings(dataDir);
   loadSettings();
   console.log(`[xangi] Self lifecycle permission: ${getSelfLifecyclePermission()}`);
 
-  // スケジューラを初期化（ワークスペースの .xangi を使用）
-  const scheduler = new Scheduler(dataDir);
+  // 専用Botは親から委譲された実行だけを担当する。
+  const scheduler = new Scheduler(dataDir, { executionOnly: connectionWorker });
 
   // セッション永続化を初期化
   initSessions(dataDir);
@@ -171,8 +215,29 @@ async function main() {
   const eventsServerEnabled = process.env.XANGI_EVENTS_SERVER_ENABLED === 'true';
   const interChatCfg = getInterChatConfig();
   const remotePlatformEnabled = process.env.XANGI_REMOTE_PLATFORM_ENABLED === 'true';
-  if (webChatEnabled || eventsServerEnabled || interChatCfg.enabled || remotePlatformEnabled) {
+  if (
+    connectionWorker ||
+    webChatEnabled ||
+    eventsServerEnabled ||
+    interChatCfg.enabled ||
+    remotePlatformEnabled
+  ) {
     startWebChat({
+      initializeOnly: connectionWorker,
+      connectionRoutes,
+      validateConnectionChat: connectionWorker
+        ? (platform, channelId, projectId) => {
+            if (!isAssignedWorker(platform, channelId))
+              throw new WebProjectError('作業チャンネルの割当が変更されました', 409);
+            if (!projectId) return undefined;
+            const project = ProjectCatalog.readProjects(routeDataDir).find(
+              (item) => item.id === projectId
+            );
+            if (!project || project.defaultAgentId !== dedicatedAgentId)
+              throw new WebProjectError('Projectの担当または作業チャンネルが変更されました', 409);
+            return project;
+          }
+        : undefined,
       agentRunner,
       platformTurnBusy: (key) => discordTurnCoordinator.isBusy(key) || isSlackConversationBusy(key),
       historyPrefetch: config.historyPrefetch,
@@ -185,12 +250,16 @@ async function main() {
       slackRemoteInputRef,
       completionBridgeRefs,
       destinationLabelResolverRef,
+      discordScheduleSettingsChannelId: (channelId) =>
+        discordScheduleSettingsChannelId?.(channelId),
       settingsChannelListers,
       externalChatUrlResolvers,
       workspaceRegistry,
       uiEnabled: webChatEnabled,
     });
   }
+
+  if (connectionWorker && config.discord.enabled) installDedicatedAgentSettingsReceiver();
 
   // Telegram Bot 起動。一時的な接続失敗は startTelegramBot 内で再試行する。
   // 他platformと同時に開始し、恒久エラーは全体の起動失敗としてservice managerへ伝える。
@@ -214,7 +283,7 @@ async function main() {
 
   // ツールサーバー起動（Claude Codeからcurlで叩くAPI）
   // イベントトリガー（POST /api/trigger）は scheduler の agentRunner 経路を再利用
-  const { startToolServer } = await import('./tool-server.js');
+  const { executeParentInstanceTool, startToolServer } = await import('./tool-server.js');
   const { EventTrigger, loadTriggerConfig } = await import('./event-trigger.js');
   await startToolServer({
     eventTrigger: new EventTrigger(loadTriggerConfig(), scheduler, { dataDir }),
@@ -222,7 +291,15 @@ async function main() {
     config,
     agentRunner,
     scheduler,
+    parentInstanceTool: connectionWorker ? createParentInstanceToolClient() : undefined,
   });
+
+  const connectionRuntimes = new AgentConnectionRuntimes(dataDir, workdir, workspaceRegistry, {
+    instanceTool: executeParentInstanceTool,
+    runtimeSettings: { config, resolver, modelDiscovery: discoverBackendModels, agentRunner },
+  });
+  const connectionStartup = connectionWorker ? undefined : connectionRuntimes.start(connections);
+  if (connectionStartup) platformStartupTasks.push(connectionStartup);
 
   // LINEはtool-serverの待ち受けとGitHub認証の準備後に受付を開始する。
   // 起動直後の発言でも、常駐プロセスへ接続先と認証用の環境を渡す。
@@ -269,11 +346,15 @@ async function main() {
       // 受け取り、必要に応じて fetch() する。
       partials: [Partials.Message, Partials.Channel],
     });
+    discordScheduleSettingsChannelId = (channelId) => {
+      const channel = client.channels.cache.get(channelId);
+      return channel ? resolveDiscordSettingsChannelId(channelId, channel) : undefined;
+    };
     destinationLabelResolverRef.current = (platform, destinationId) =>
       platform === 'discord'
         ? resolveCachedDiscordDestinationLabel(client, destinationId)
         : undefined;
-    settingsChannelListers.discord = () => listDiscordSettingsChannels(client);
+    settingsChannelListers.discord = () => listDiscordSettingsChannels(client, connectionWorker);
     externalChatUrlResolvers.discord = async ({ contextKey }) => {
       const channel = await client.channels.fetch(contextKey).catch(() => null);
       if (!channel) return undefined;
@@ -284,7 +365,10 @@ async function main() {
     registerDiscordTimeoutUi(agentRunner);
 
     // スラッシュコマンド定義（基本 + 設定で有効化されるコマンド + スキル個別コマンド）
-    const commands = buildSlashCommands(config, skillsRef.current);
+    const commands = buildSlashCommands(
+      config,
+      await loadRegisteredSkillCatalog(workspaceRegistry)
+    );
 
     // スラッシュコマンド登録
     client.once(Events.ClientReady, async (c) => {
@@ -352,6 +436,7 @@ async function main() {
       workdir,
       workspaceRegistry,
       turnCoordinator: discordTurnCoordinator,
+      acceptWorkChannelMessage: (channelId) => acceptsWorkMessage('discord', channelId),
     });
 
     // スケジューラに Discord 送信関数とエージェント実行関数を登録
@@ -378,6 +463,8 @@ async function main() {
     platformStartupTasks.push(
       startSlackBot({
         remoteInputRef: slackRemoteInputRef,
+        acceptWorkChannelMessage: (channelId) => acceptsWorkMessage('slack', channelId),
+        workspaceRegistry,
         config,
         agentRunner,
         resolver,
@@ -413,11 +500,15 @@ async function main() {
   await Promise.all(platformStartupTasks);
 
   // Extensions inherit the listening tool server URL and may immediately send triggers.
-  await startAutostartExtensions({ workspace: config.agent.config.workdir });
+  if (!connectionWorker) await startAutostartExtensions({ workspace: config.agent.config.workdir });
   agentRunner.initializeDefaultRunner();
 
   // スケジューラの全ジョブを開始
-  scheduler.startAll(config.scheduler);
+  if (!connectionWorker) scheduler.startAll(config.scheduler);
+  if (connectionWorker) {
+    installAgentConnectionScheduleWorker(scheduler, config.discord.enabled ? 'discord' : 'slack');
+    process.send?.({ type: 'agent-connection-ready' });
+  }
 
   // シャットダウン時にスケジューラを停止し、dataDir ロックを解放
   let shutdownPromise: Promise<void> | undefined;
@@ -426,6 +517,7 @@ async function main() {
       stopScheduler: () => scheduler.stopAll(),
       finalizeActiveStreams,
       stopAgentProcesses: async () => {
+        await connectionRuntimes.stop();
         agentRunner.shutdown();
         await processManager.stopAllAndWait();
       },

@@ -1,4 +1,12 @@
 import { privacyConsole as console } from './privacy-console.js';
+import {
+  antigravityApiKey,
+  antigravityApiKeyArgs,
+  antigravityApiModel,
+  ANTIGRAVITY_API_KEY_UPGRADE,
+  redactGeminiApiKey,
+  reportsUnsupportedAntigravitySettings,
+} from './antigravity-auth.js';
 import { ProviderModels } from './provider-model.js';
 import type { RunOptions, RunResult, StreamCallbacks } from './agent-runner.js';
 import {
@@ -13,7 +21,13 @@ import type { BaseRunnerOptions } from './base-runner.js';
 import { inferEffortFromModelName } from './backend-effort.js';
 import { CliRunnerBase, extractNestedText, type CliStreamParser } from './cli-runner-core.js';
 import { clearManagedCliProcess, registerManagedCliProcess } from './cli-process.js';
-import { AntigravityTurnError, formatErrorDiagnostic, isNonRetryableError } from './errors.js';
+import {
+  AntigravityTimeoutError,
+  AntigravityTurnError,
+  formatErrorDiagnostic,
+  isNonRetryableError,
+  NonRetryableError,
+} from './errors.js';
 import type { ChatPlatform } from './prompts/index.js';
 import { configuredBackendCommand } from './setup/backend-executable.js';
 import { spawn } from 'node:child_process';
@@ -99,6 +113,35 @@ type SlashCommandCapabilityProbeResult = 'supported' | 'unsupported' | 'unknown'
 const CAPABILITY_PROBE_TIMEOUT_MS = 5_000;
 const PRINT_TIMEOUT_NOTICE =
   '時間上限に達したため、この回答は未完了です。続きが必要な場合は同じ会話で依頼してください。';
+const CONVERSATION_RESTART_NOTICE = '以前の会話が見つからないため、新しい会話で続けました。\n\n';
+
+class AntigravityMissingConversationError extends AntigravityTurnError {}
+
+function preTurnMissingConversation(
+  response: AntigravityJsonResponse | null | undefined,
+  cause: unknown
+): AntigravityMissingConversationError | undefined {
+  // Agy 1.5.20+ rejects an unknown conversation before starting the turn.
+  if (
+    response?.status !== 'ERROR' ||
+    response.finished_reason !== 'error' ||
+    response.num_turns !== 0 ||
+    response.response !== '' ||
+    !response.usage ||
+    response.usage.input_tokens !== 0 ||
+    response.usage.output_tokens !== 0 ||
+    response.usage.total_tokens !== 0 ||
+    !Object.values(response.usage).every((count) => count === 0)
+  )
+    return;
+
+  const id = response.conversation_id;
+  const detail = typeof response.error === 'string' ? response.error : response.error?.message;
+  if (typeof id !== 'string' || !id || typeof detail !== 'string') return;
+  if (detail.trim().replace(/^error:\s*/i, '') === `conversation "${id}" not found`) {
+    return new AntigravityMissingConversationError('error', detail, id, { cause });
+  }
+}
 
 function hasFinishedReason(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '';
@@ -132,6 +175,7 @@ interface AntigravityOutputError extends Error {
 
 interface AntigravityAttemptOptions {
   recordPrompt?: boolean;
+  conversationRestarted?: boolean;
 }
 
 class AntigravityConversationError extends Error {
@@ -154,6 +198,8 @@ export class AntigravityRunner extends CliRunnerBase {
   private readonly printTimeout: string;
   private readonly disableSlashCommands: boolean;
   private readonly executionMode?: BaseRunnerOptions['antigravityMode'];
+  private readonly apiKey = antigravityApiKey();
+  private readonly apiModel = this.apiKey ? antigravityApiModel() : undefined;
   private modeCapability?: boolean;
   private readonly reportedDiagnostics = new WeakSet<AntigravityStderrError>();
   private slashCommandCapability?: boolean;
@@ -183,7 +229,7 @@ export class AntigravityRunner extends CliRunnerBase {
     options?: RunOptions,
     outputFormat?: 'json' | 'stream-json'
   ): Promise<string[]> {
-    const args: string[] = [];
+    const args: string[] = this.apiKey ? antigravityApiKeyArgs() : [];
     if (options?.secret)
       args.push('--log-file', process.platform === 'win32' ? 'NUL' : '/dev/null');
 
@@ -210,11 +256,12 @@ export class AntigravityRunner extends CliRunnerBase {
       args.push('--dangerously-skip-permissions');
     }
 
-    if (this.model) {
-      args.push('--model', this.model);
+    const model = this.model || this.apiModel;
+    if (model) {
+      args.push('--model', model);
     }
 
-    if (options?.effort && inferEffortFromModelName(this.model ?? '') !== options.effort) {
+    if (options?.effort && inferEffortFromModelName(model ?? '') !== options.effort) {
       args.push('--effort', options.effort);
     }
 
@@ -281,6 +328,7 @@ export class AntigravityRunner extends CliRunnerBase {
   private probeCliOptionsOnce(channelId?: string): Promise<SlashCommandCapabilityProbeResult> {
     return new Promise((resolve, reject) => {
       const env = this.buildEnv(channelId);
+      delete env.GEMINI_API_KEY;
       let settled = false;
       let output = '';
       let proc: ReturnType<typeof spawn> | undefined;
@@ -421,41 +469,81 @@ export class AntigravityRunner extends CliRunnerBase {
       const stdout = await this.collectOutput(args, channelId, {
         encoding: 'utf8',
         exitErrorDetail: (output) => {
-          stdoutOnError = output;
+          stdoutOnError = redactGeminiApiKey(output, this.apiKey);
           stderrDiagnostic = parseAntigravityStderrError(stderr);
-          return this.extractExitErrorDetail(output, stderrDiagnostic);
+          return this.extractExitErrorDetail(stdoutOnError, stderrDiagnostic);
         },
         onStderr: (output) => {
-          stderr = output;
+          stderr = redactGeminiApiKey(output, this.apiKey);
         },
       });
+      this.logCompletedApiKeyStderr(stderr);
       return { stdout, stderr };
     } catch (error) {
       stderrDiagnostic ??= parseAntigravityStderrError(stderr);
       const response = this.parseResponse(stdoutOnError);
-      const terminated = response
-        ? this.finishedReasonError(response, stderrDiagnostic, error)
-        : undefined;
+      const terminated =
+        preTurnMissingConversation(response, error) ??
+        this.finishedReasonError(response ?? {}, stderrDiagnostic, error);
       const outputError = (terminated ?? error) as AntigravityOutputError;
-      outputError.antigravityStdout = stdoutOnError;
       outputError.antigravityStderr = stderr;
+      if (outputError instanceof AntigravityTimeoutError) {
+        // The native JSON contains the full partial answer; preserve it without logging it.
+        Object.defineProperty(outputError, 'antigravityStdout', { value: stdoutOnError });
+      } else {
+        outputError.antigravityStdout = stdoutOnError;
+      }
       if (stderrDiagnostic) this.attachDiagnostic(outputError, stderrDiagnostic);
       throw outputError;
     }
   }
 
+  private logCompletedApiKeyStderr(stderr: string): void {
+    if (!this.apiKey || !stderr) return;
+    const diagnostic = redactGeminiApiKey(stderr, this.apiKey)
+      .replace(/[\p{Cc}\s]+/gu, ' ')
+      .trim();
+    if (!diagnostic) return;
+    const limit = 1000;
+    const preview = diagnostic.length > limit ? diagnostic.slice(0, limit) + '...' : diagnostic;
+    console.warn('[antigravity] stderr:', preview);
+  }
+
   protected buildEnv(channelId?: string): NodeJS.ProcessEnv {
     return {
       ...super.buildEnv(channelId),
+      ...(this.apiKey ? { GEMINI_API_KEY: this.apiKey } : {}),
       // Discord/Web などへのログ流出を避ける。ユーザーが明示設定していればそれを尊重する。
       AGY_CLI_HIDE_ACCOUNT_INFO: process.env.AGY_CLI_HIDE_ACCOUNT_INFO ?? 'true',
     };
+  }
+
+  protected override buildExitError(code: number | null, detail?: string, stderr?: string): Error {
+    const error = super.buildExitError(
+      code,
+      detail === undefined ? undefined : redactGeminiApiKey(detail, this.apiKey),
+      stderr === undefined ? undefined : redactGeminiApiKey(stderr, this.apiKey)
+    );
+    if (
+      this.apiKey &&
+      (reportsUnsupportedAntigravitySettings(error) || this.isUnsupportedOutputFormat(error))
+    ) {
+      return new NonRetryableError(ANTIGRAVITY_API_KEY_UPGRADE);
+    }
+    return error;
   }
 
   async run(prompt: string, options?: RunOptions): Promise<RunResult> {
     try {
       return await this.runOnce(prompt, options);
     } catch (error) {
+      const freshOptions = this.freshConversationOptions(error, options);
+      if (freshOptions) {
+        return this.runOnce(prompt, freshOptions, {
+          recordPrompt: false,
+          conversationRestarted: true,
+        });
+      }
       const conversationId = this.getWorkspaceWriteRecoveryConversationId(error, options);
       if (!conversationId) throw error;
 
@@ -541,6 +629,9 @@ export class AntigravityRunner extends CliRunnerBase {
       options?.sessionId
     );
 
+    if (attemptOptions.conversationRestarted) {
+      result.result = CONVERSATION_RESTART_NOTICE + result.result;
+    }
     this.logResponseTranscript(result, options);
 
     return result;
@@ -551,9 +642,24 @@ export class AntigravityRunner extends CliRunnerBase {
     callbacks: StreamCallbacks,
     options?: RunOptions
   ): Promise<RunResult> {
+    const notifyFailure = (error: unknown): never => {
+      callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    };
     try {
       return await this.runStreamOnce(prompt, callbacks, options);
     } catch (error) {
+      const freshOptions = this.freshConversationOptions(error, options);
+      if (freshOptions) {
+        try {
+          return await this.runStreamOnce(prompt, callbacks, freshOptions, {
+            recordPrompt: false,
+            conversationRestarted: true,
+          });
+        } catch (retryError) {
+          return notifyFailure(retryError);
+        }
+      }
       const conversationId = this.getWorkspaceWriteRecoveryConversationId(error, options);
       if (conversationId) {
         console.warn(
@@ -575,16 +681,11 @@ export class AntigravityRunner extends CliRunnerBase {
             { recordPrompt: false }
           );
         } catch (recoveryError) {
-          const err =
-            recoveryError instanceof Error ? recoveryError : new Error(String(recoveryError));
-          callbacks.onError?.(err);
-          throw recoveryError;
+          return notifyFailure(recoveryError);
         }
       }
 
-      const err = error instanceof Error ? error : new Error(String(error));
-      callbacks.onError?.(err);
-      throw error;
+      return notifyFailure(error);
     }
   }
 
@@ -618,14 +719,31 @@ export class AntigravityRunner extends CliRunnerBase {
       this.logResponseTranscript(result, options);
     };
 
+    let firstText = true;
+    const streamCallbacks: StreamCallbacks = attemptOptions.conversationRestarted
+      ? {
+          ...callbacks,
+          onText: (chunk, fullText) => {
+            const text = firstText ? CONVERSATION_RESTART_NOTICE + chunk : chunk;
+            firstText = false;
+            callbacks.onText?.(text, CONVERSATION_RESTART_NOTICE + fullText);
+          },
+        }
+      : callbacks;
+
     try {
       return await this.executeStreamCore(
         await this.buildArgs(fullPrompt, options, 'stream-json'),
-        callbacks,
+        streamCallbacks,
         {
           channelId: options?.channelId,
           notifyOnError: false,
-          onComplete,
+          onComplete: (result) => {
+            if (attemptOptions.conversationRestarted) {
+              result.result = CONVERSATION_RESTART_NOTICE + result.result;
+            }
+            onComplete(result);
+          },
         }
       );
     } catch (error) {
@@ -665,18 +783,21 @@ export class AntigravityRunner extends CliRunnerBase {
     let deniedActions: unknown;
     let sawNativeEvent = false;
     let backendReady = false;
+    let sawStepUpdate = false;
     const emittedToolSteps = new Set<string>();
     let cachedStderr = '';
     let cachedStderrError: AntigravityStderrError | undefined;
     const getStderrError = (stderr: string): AntigravityStderrError | undefined => {
       if (stderr !== cachedStderr) {
         cachedStderr = stderr;
-        cachedStderrError = parseAntigravityStderrError(stderr);
+        cachedStderrError = parseAntigravityStderrError(redactGeminiApiKey(stderr, this.apiKey));
       }
       return cachedStderrError;
     };
 
     return {
+      // In API key mode, process diagnostics only after the complete stderr has been collected.
+      ...(this.apiKey ? { handleStderr: () => {} } : {}),
       handleRawLine: (line, phase) => {
         rawOutput += phase === 'stream' ? `${line}\n` : line;
       },
@@ -707,6 +828,7 @@ export class AntigravityRunner extends CliRunnerBase {
         }
 
         if (event.event === 'step_update' && event.step_update) {
+          sawStepUpdate = true;
           const step = event.step_update;
           sessionId = step.conversation_id ?? sessionId;
 
@@ -744,7 +866,11 @@ export class AntigravityRunner extends CliRunnerBase {
           sessionId = result.conversation_id ?? sessionId;
 
           // Wait for close so stderr diagnostics and process ownership are finalized before rejection.
-          if (this.finishedReasonError(result)) return undefined;
+          if (
+            (result.finished_reason === 'print_timeout' && result.status === 'ERROR') ||
+            this.finishedReasonError(result)
+          )
+            return undefined;
 
           if (result.status === 'ERROR') {
             sawErrorResult = true;
@@ -786,6 +912,7 @@ export class AntigravityRunner extends CliRunnerBase {
         return undefined;
       },
       finalize: (stderr = '') => {
+        this.logCompletedApiKeyStderr(stderr);
         const stderrError = getStderrError(stderr);
         if (!sawNativeEvent) {
           const result = rawOutput.trim();
@@ -865,9 +992,16 @@ export class AntigravityRunner extends CliRunnerBase {
       },
       wrapExitError: (error, stderr = '') => {
         const stderrError = getStderrError(stderr);
-        const terminated = finalResponse
-          ? this.finishedReasonError(finalResponse, stderrError, error)
-          : undefined;
+        const terminated =
+          (!backendReady && !sawStepUpdate
+            ? preTurnMissingConversation(finalResponse, error)
+            : undefined) ??
+          this.finishedReasonError(
+            finalResponse ?? { conversation_id: sessionId },
+            stderrError,
+            error,
+            fullText
+          );
         if (terminated) {
           return stderrError ? this.attachDiagnostic(terminated, stderrError) : terminated;
         }
@@ -1052,6 +1186,13 @@ export class AntigravityRunner extends CliRunnerBase {
     stderrError?: AntigravityStderrError
   ): string | undefined {
     const response = this.parseResponse(output);
+    if (response?.finished_reason === 'print_timeout') {
+      return (
+        stderrError?.short_error ??
+        this.extractErrorMessage({ ...response, response: undefined }) ??
+        'Antigravity CLI print timeout'
+      );
+    }
     if (response?.status === 'ERROR') {
       return (
         this.extractErrorMessage(response) ??
@@ -1096,19 +1237,49 @@ export class AntigravityRunner extends CliRunnerBase {
     return options?.sessionId;
   }
 
+  private freshConversationOptions(error: unknown, options?: RunOptions): RunOptions | undefined {
+    if (
+      options?.sessionId &&
+      error instanceof AntigravityMissingConversationError &&
+      error.sessionId === options.sessionId
+    ) {
+      console.warn(
+        `[antigravity] Conversation ${options.sessionId.slice(0, 8)}... not found before turn; retrying in a new conversation`
+      );
+      return { ...options, sessionId: undefined };
+    }
+  }
+
   private finishedReasonError(
     response: AntigravityJsonResponse,
     stderrError?: AntigravityStderrError,
-    cause?: unknown
+    cause?: unknown,
+    streamedText = ''
   ): AntigravityTurnError | undefined {
-    const reason = response.finished_reason;
+    const reason = hasFinishedReason(response.finished_reason)
+      ? response.finished_reason
+      : stderrError?.reason === 'print_timeout'
+        ? 'print_timeout'
+        : undefined;
     if (!hasFinishedReason(reason) || (reason === 'print_timeout' && cause === undefined)) return;
+    if (reason === 'print_timeout') {
+      return new AntigravityTimeoutError(
+        stderrError?.short_error ??
+          this.extractErrorMessage({ ...response, response: undefined }) ??
+          'Antigravity CLI print timeout',
+        response.conversation_id,
+        this.withDeniedActions({
+          response:
+            typeof response.response === 'string' && response.response
+              ? response.response
+              : streamedText,
+          denied_actions: response.denied_actions,
+        }),
+        { cause }
+      );
+    }
     const kind =
-      reason === 'interrupted'
-        ? 'interrupted'
-        : reason === 'error' || reason === 'print_timeout'
-          ? 'error'
-          : 'unknown';
+      reason === 'interrupted' ? 'interrupted' : reason === 'error' ? 'error' : 'unknown';
     const fallback =
       kind === 'interrupted'
         ? 'Antigravity CLI was interrupted'
@@ -1228,6 +1399,7 @@ export class AntigravityRunner extends CliRunnerBase {
   }
 
   private extractErrorMessage(event: AntigravityJsonResponse): string | undefined {
-    return extractAntigravityErrorMessage(event);
+    const message = extractAntigravityErrorMessage(event);
+    return message === undefined ? undefined : redactGeminiApiKey(message, this.apiKey);
   }
 }

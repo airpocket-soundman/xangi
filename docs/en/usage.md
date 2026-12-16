@@ -6,6 +6,7 @@ Detailed usage guide for xangi.
 
 ## Table of Contents
 
+- [AI Service Terms](#ai-service-terms)
 - [Basic Usage](#basic-usage)
 - [Platform-specific message handling](#platform-specific-message-handling)
 - [Channel Topic Injection](#channel-topic-injection)
@@ -29,6 +30,17 @@ Detailed usage guide for xangi.
 - [Session Retention](#session-retention)
 - [Options](#options)
 - [Troubleshooting](#troubleshooting)
+
+## AI Service Terms
+
+AI service terms vary by provider, service, subscription plan, and authentication method (such as a subscription login or an API key). Before using a service through xangi, check that your intended use, including integration with external tools and automated execution, complies with the latest terms and official guidance. These can change, so review them as needed after setup as well.
+
+Examples of official reference pages are listed below. Check the terms and policies that apply to the service you use.
+
+- [Anthropic: Legal center](https://www.anthropic.com/legal)
+- [OpenAI: Terms & policies](https://openai.com/policies/)
+- Google Antigravity: [Terms of Service](https://antigravity.google/terms) / [FAQ](https://antigravity.google/docs/faq)
+- [Google: Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/terms)
 
 ## Basic Usage
 
@@ -60,7 +72,11 @@ Message queuing, conversation boundaries, and media handling vary by platform.
 
 ### Discord / Slack
 
-If another message arrives in the same conversation while a turn is running, xangi replies that it is still processing and does not queue that message. Discord threads and Slack threads are handled as separate sessions.
+In Discord and Slack, additional posts during processing receive only a “完了後に送信” (send after completion) button. The author can opt in within 15 minutes to process that post, including attachments, after the current turn. Multiple posts run one at a time in button-click order. After selection, the button changes to “予約をキャンセル” (cancel reservation), allowing the author to cancel each waiting post individually; use the processing message's `Stop` button after execution starts. If the conversation is already idle when the send button is clicked, processing starts immediately.
+
+Reservations are held in memory and expire on restart. They use the original post's content; cancel and repost to send edited content. Failed processing is not automatically retried.
+
+Discord threads and Slack threads are handled as separate sessions.
 
 See [Session Management](#session-management) for the `New`, in-thread `Close`, and `History` controls shown after a response.
 
@@ -193,7 +209,7 @@ Buttons are displayed on response messages.
 
 Set `DISCORD_SHOW_BUTTONS=false` to hide buttons.
 
-Reply suggestions are disabled by default. When enabled, Discord and Slack completed messages show only one `返信候補` button. Opening it reveals suggestions and number buttons only to that user; selecting one continues the same session. Web Chat provides the same collapsed control below each response. Discord's `/replysuggestions mode:on|off|status|default` switches the feature globally. OFF skips prompt injection, so no extra suggestion tokens or generation latency are incurred. Set the platform-specific `*_REPLY_SUGGESTIONS=true` variables to enable the feature at startup, and use `*_REPLY_SUGGESTIONS_COUNT` to change the default count of 3.
+Reply suggestions are disabled by default. When enabled, Discord and Slack completed messages show only one `返信候補` button. Opening it reveals suggestions and number buttons only to that user; selecting one continues the same session. Web Chat provides the same collapsed control below each response. Discord's `/settings item:replysuggestions value:on|off|status|default` switches the feature globally. OFF skips prompt injection, so no extra suggestion tokens or generation latency are incurred. Set the platform-specific `*_REPLY_SUGGESTIONS=true` variables to enable the feature at startup, and use `*_REPLY_SUGGESTIONS_COUNT` to change the default count of 3.
 
 ### Dynamic Timeout Extension
 
@@ -228,11 +244,15 @@ Programmatic API:
 
 Monitor groups Sessions into `Working` and `Completed` without exposing the internal Open / Closed lifecycle. A stateless extension backend with no provider-side context appears only while its request is running and leaves Monitor after the response completes; its conversation log remains available in Chat. Completed Sessions are limited to the last 24 hours by default. Errors and aborted turns stay in Working and are identified by their status label and colored dot. A completed Session can still continue in its original Discord conversation or branch into a new Web conversation that inherits its history. For conversations originating in Discord or Slack, the platform label in the Chat pane header opens the original channel or thread in the browser. This link remains available after branching into Web. Existing Sessions without an explicit lifecycle are treated as completed until they receive the next input. In Discord threads, `Close` combines completing the Session with removing the requesting user from the thread.
 
+Chat also shows “元に戻す” (Undo) after completing an ordinary conversation. It undoes the most recent completion and redisplays the same conversation if completion from its header closed the pane. When opening a completed conversation later, use “作業中に戻す” near the composer to reopen it in place. “Web会話として分岐” remains available to create a separate Web conversation. Reopening does not run the AI, restart interrupted work, or automatically send queued messages. If another session occupies the same conversation destination, the reason is displayed. Scheduler run history and secret conversations discarded on completion cannot be reopened.
+
 Monitor combines running and input-waiting conversations in Working, with a separate activity label on each card. Complete / Back to working buttons and desktop drag-and-drop switch the same Session between columns; Undo reverses the latest individual change. Mobile uses large tap controls. Running Sessions cannot be completed. Reopening (`POST /api/sessions/:id/reopen`) preserves the Session and history without starting a model turn. It rejects missing Sessions (404), scheduler runs (409), and another active Session in the same context (409), rather than replacing that conversation. Scheduler history has no manual status controls.
 
 <a id="monitor-card-actions"></a>
 
 Monitor completion and reopening are handled per card, so other cards remain actionable. Successful changes appear immediately; background list refreshes are coalesced. Duplicate operations on the same card and simultaneous bulk completion are prevented.
+
+Completing a running Session with `{ "force": true }` at `POST /api/sessions/:id/close` cancels its context before destroying the runner, only when that Session is current. This also aborts legacy `/api/chat` Local LLM requests and prevents turns still preparing, or late completion callbacks, from saving a normal answer or provider ID. Completing an older Session does not stop a newer Session on the same context. Reopening is immediate, but new submissions return 409 until the old turn has unwound. A 200 close response confirms Session completion, not GPU release on the inference server.
 
 The Monitor “Complete all waiting” action submits the selected session IDs to `POST /api/sessions/close-waiting` in one request, persisting changes and notifying subscribers once. Sessions that have started running are skipped; skipped and failed counts are shown in the UI. Conversation history is preserved.
 
@@ -268,6 +288,8 @@ Content-Type: application/json
 
 Set up periodic tasks and reminders. Ask the AI in natural language, and it calls `xangi tool schedule_add` etc. on your behalf.
 Scheduled results show elapsed time on both success and failure. Discord, Slack, Telegram, and LINE use a result footer, while Web shows it in the message header.
+
+In Web UI Schedules, select Discord and Slack destinations by channel name. Discord also shows the server name; IDs distinguish channels with the same name. Choose “IDを直接指定（スレッドなど）” to enter a destination missing from the list, including Discord thread IDs and Slack `channelId:thread_ts` destinations. Direct ID entry remains available when loading the list fails, and editing preserves existing IDs that are absent from the list.
 
 ### How to Operate
 
@@ -428,6 +450,7 @@ xangi doctor
 xangi rescue
 
 # Print Web UI URLs, bind settings, and Chat/Workspace reachability for the running instance as JSON
+# Dedicated Discord and Slack connections query the parent instance, including matching Tailscale Serve HTTPS URLs.
 xangi tool web_status
 
 # Print the active release or checkout version
@@ -436,8 +459,8 @@ xangi --version
 # Update from the signed release channel saved by the installer
 xangi update
 
-# Explicitly restart the service when you are ready to activate the update
-xangi service restart
+# Restart the running local app and worker without updating
+xangi restart
 
 # Remove the managed app while retaining workspace, settings, tokens, and history
 xangi uninstall
@@ -446,6 +469,8 @@ xangi uninstall
 xangi uninstall --purge --yes
 
 ```
+
+When GitHub Copilot CLI is selected, `setup` and `rescue` pass the initial prompt with `copilot -i "<prompt>"` and keep the session interactive.
 
 `xangi setup` first detects Codex, OpenCode, Claude Code, Cursor Agent, Grok CLI, and Antigravity on `PATH` using deterministic executable and `--version` checks. It asks which detected agent to use, or points to the independent AI tool setup and exits when none are available. Local LLM remains available for normal xangi use, but is not selected to perform the file-editing first-run onboarding.
 
@@ -467,9 +492,19 @@ There is no browser UI that replaces AI onboarding. Token entry alone uses the l
 
 In a checkout, `./bin/xangi update` first refuses uncommitted changes, detached HEAD, and a branch without an upstream, then runs `git pull --ff-only`, `npm ci`, and `npm run build`. Use `./bin/xangi update --managed` to explicitly invoke the signed managed updater from a checkout.
 
-Managed `xangi update` reports checking, downloading, verification, extraction, and switching progress on stderr, with the final result on stdout.
+Managed `xangi update` verifies the signed release and artifact hash, switches current, and completes synchronously. It never automatically restarts the app or worker, and tells you to run `xangi restart` to apply the update. It also explains that you can tell xangi “restart now” in the conversation; the guidance itself does not authorize a restart. An already-current release is reported as unchanged without claiming a new update. It also prints the managed launcher’s absolute path so a checkout caller can restart the correct installation. Update requires no OS job, service/worker status inspection, or running app health probe. Older versions are retained because running processes may still reference them. Service activation, health checks, and rollback on activation failure remain exclusive to `xangi install`.
 
-`xangi update --help` (or `-h`) describes the update behavior and available options for both checkout and managed installations, including that the service is not restarted automatically. Run `xangi service restart` explicitly when you are ready to activate the update.
+`xangi restart` targets the managed app, or only the invoking checkout’s PM2 app, plus the locally installed worker. Missing or stopped components are skipped and remain stopped. It does not control other checkout apps, other machines, or external services. Managed worker launch settings use Node and CLI paths under `app/current`, avoiding a pin to `versions/<version>`. Pairing credentials are retained.
+
+`restart` hands off to an independent helper. macOS uses launchd. Linux/WSL2 managed restarts and running systemd workers use `systemd-run --user`. A Linux checkout with only a running PM2 app registers a uniquely named temporary helper with its existing PM2 daemon, without adding a systemd user manager requirement. Restart skips without creating a job when every target is stopped or absent. Receipts show the supervisor and selection reason. Submission failures never silently fall back; an uninspectable worker is also rejected.
+
+The PM2 daemon manages the helper as a separate app, rather than a detached child of the target. Automatic retries are disabled and app replacement targets only the app name. The helper persists result/log and releases its lock before deleting only its own unique name. If cleanup fails, inspect the log and `pm2 delete` only that stopped helper. Avoid `pm2 save` while the helper is running. Recovery across a PM2 daemon shutdown or host reboot is outside this job's scope.
+
+For restart, `accepted (not completed)` and exit 0 mean acceptance only. Use the printed `xangi restart status <job-id>` command (with `--managed` for managed operations) using the same installation/checkout launcher to see state and failure details. Status exits 0 for completed, 1 for failed, and 2 for accepted/running. From an external terminal, `xangi restart --wait` or `xangi restart status <job-id> --wait` waits up to five minutes and returns the final exit code. A wait timeout returns 2 without cancelling the helper. App/worker child callers must use the default receipt because restart may terminate them. TTY detection cannot establish parent ownership, so waiting is explicit. Update has no `--wait` option.
+
+Restart final state also persists in `result.json` (`state`: `accepted`, `running`, `completed`, `failed`; `exitCode`) and `output.log`. Submission failures make the calling CLI exit nonzero; failures after acceptance produce a failed helper result. OS running state, application health, and Gateway reconnection are separate checks. Use `xangi worker status` and Gateway `remote_worker --action list`; connection status without a heartbeat is unknown.
+
+After a successful build, checkout update tells you to run `xangi restart` to apply the update; it never invokes restart, including through the updated launcher. At unchanged HEAD it still retries dependency installation/build for recovery, reports that HEAD is unchanged and dependencies/build were refreshed, and suggests manual restart only if those changes need applying. Pull, dependency, or build failures print no success guidance. Checkout HEAD is not automatically rolled back, allowing a retry from the failed state. `xangi update --help` (or `-h`) describes these behaviors and options. App-only `service restart` and worker-only `worker restart` remain available.
 
 `xangi --version` (`xangi -V` and `xangi version` are aliases) prints the active signed release for a managed installation, or the Git tag or commit for a checkout.
 
@@ -526,7 +561,7 @@ The persistent system prompt does not embed every command example. When the AI n
 | `xangi tool web_history [--session <id>] [--count N]`                            | Web Chat current pane history (auto-resolves from `XANGI_CHANNEL_ID=web-chat:<id>`)                                         |
 | `xangi tool web_status`                                                          | Get Web UI URLs, bind/port settings, and Chat/Workspace HTTP status for the running instance as JSON                        |
 | `xangi tool slack_history [--channel <id>] [--count N]`                          | Slack current channel history (auto-resolves from `XANGI_CHANNEL_ID=<channel>`)                                             |
-| `xangi tool discord_send --channel <ID> --message "text"`                        | Send a message                                                                                                              |
+| `xangi tool discord_send --channel <ID> --message "text" [--reply-to <message-id>]` | Send a message or reply                                                                                                     |
 | `xangi tool discord_channels --guild <ID>`                                       | List channels                                                                                                               |
 | `xangi tool discord_search --channel <ID> --keyword "text"`                      | Search messages                                                                                                             |
 | `xangi tool discord_edit --channel <ID> --message-id <ID> --content "text"`      | Edit a message                                                                                                              |
@@ -534,11 +569,11 @@ The persistent system prompt does not embed every command example. When the AI n
 | `xangi tool discord_thread_rename --name "title" [--channel <ID>]` | Rename a thread to the specified title; defaults to the current thread. Non-thread channels are rejected. |
 | `xangi tool discord_thread_leave --user <ID> [--channel <ID>]`                   | Remove a user from a thread = drop it from that user's sidebar (defaults to the current thread when `--channel` is omitted) |
 | `xangi tool media_send --channel <ID> --file /path/to/file`                      | Send a file                                                                                                                 |
-| `xangi tool slack_send --channel <id> --message "text" [--thread-ts <ts>]`       | Send a Slack message                                                                                                        |
+| `xangi tool slack_send --channel <id> [--as bot\|user] --message "text" [--thread-ts <ts>]`       | Send a Slack message                                                                                                        |
 | `xangi tool slack_channels [--types public_channel,private_channel] [--limit N]` | List Slack channels                                                                                                         |
 | `xangi tool slack_search --channel <id> --keyword "text" [--count N]`            | Search Slack messages                                                                                                       |
-| `xangi tool slack_edit --channel <id> --message-ts <ts> --content "text"`        | Edit a Slack message                                                                                                        |
-| `xangi tool slack_delete --channel <id> --message-ts <ts>`                       | Delete a Slack message                                                                                                      |
+| `xangi tool slack_edit --channel <id> [--as bot\|user] --message-ts <ts> --content "text"`        | Edit a Slack message                                                                                                        |
+| `xangi tool slack_delete --channel <id> [--as bot\|user] --message-ts <ts>`                       | Delete a Slack message                                                                                                      |
 
 On Slack, when `SLACK_REACTION_DELETE_ENABLED=true` (default) and the Slack App subscribes to the `reaction_added` event with the `reactions:read` scope, an allowed user can delete a bot message by adding a `:wastebasket:` or `:x:` reaction. Customize the reaction names with `SLACK_DELETE_REACTIONS=wastebasket,x`.
 
@@ -554,6 +589,9 @@ xangi tool discord_message --channel 1234567890 --message-id 111222333  # get th
 # Send a message to another channel
 xangi tool discord_send --channel 1234567890 --message "Work completed!"
 
+# Reply to an existing message (use the original channel or thread ID)
+xangi tool discord_send --channel 123456789012345678 --message "Thank you!" --reply-to 234567890123456789
+
 # List channels
 xangi tool discord_channels --guild 9876543210
 
@@ -567,7 +605,9 @@ xangi tool slack_channels --types public_channel,private_channel --limit 100
 xangi tool slack_search --channel C01234567 --keyword "PR" --count 15
 ```
 
-If `--channel` is omitted while running inside xangi, the current channel ID is used automatically. When running the CLI standalone, `--channel` is required.
+`discord_send` requires `--channel`. To reply, the bot needs permission to read message history and to send messages in the target channel or thread. A missing reply target causes an error. For long messages sent in chunks, the first chunk carries the reply.
+
+For commands where `--channel` is optional, such as history, xangi uses the current channel when the flag is omitted. When running the CLI standalone, `--channel` is required.
 
 ```bash
 # Edit and delete messages
@@ -580,6 +620,8 @@ xangi tool discord_thread_leave --user 111222333 --channel 1234567890
 xangi tool slack_edit --channel C01234567 --message-ts 1719876543.000100 --content "updated content"
 xangi tool slack_delete --channel C01234567 --message-ts 1719876543.000100
 ```
+
+Use `--as user` only for actions requested by the token owner. See [Slack setup](slack-setup.md#post-as-yourself-optional) for user OAuth configuration and limitations.
 
 ### Tool Server
 
@@ -678,21 +720,38 @@ Runtime settings are saved in `${DATA_DIR}/settings.json` (default: `${WORKSPACE
 | `discordAutoReplyChannels`        | Per-channel mention-free auto-reply settings (`true` / `false`)               | none    |
 | `slackAutoReplyChannels`          | Per-Slack-channel mention-free auto-reply settings (`true` / `false`)         | none    |
 | `discordCompletionNotifyChannels` | Per-channel completion notification overrides (`off` / `message` / `mention`) | none    |
+| `slackThreadModeChannels` | Per-Slack-channel thread reply overrides (`true` / `false`) | none |
 | `discordThreadModeChannels`       | Per-channel Discord thread reply overrides (`true` / `false`)                 | none    |
 
 ### Viewing and Changing Settings
 
-| Command                                          | Description                                                                                                           |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `/settings`                                      | Show current settings                                                                                                 |
-| `/models [backend]`                              | List available models (all allowed backends when omitted)                                                             |
-| `/restart`                                       | Restart the bot only when `.env` has `XANGI_SELF_LIFECYCLE=restart-only`                                              |
-| `/autoreply <on\|off\|default\|status>`            | Configure mention-free auto-reply for this channel (no restart needed, persisted to `settings.json`)                  |
-| `/notify <off\|message\|mention\|default\|status>` | Configure completion notifications for this channel (no restart needed, persisted to `settings.json`)                 |
-| `/respondtobots`                                 | Toggle bot-to-bot reply ON/OFF (whitelist set via `RESPOND_TO_BOTS` env)                                              |
-| `/threadmode <on\|off\|default\|status>`           | Show or toggle this channel's Discord per-message thread reply mode (no restart needed, persisted to `settings.json`) |
-| `/llmmode <agent\|chat\|default\|status>`         | Switch this channel's Local LLM operation mode (persisted to `CHANNEL_OVERRIDES` in `.env`)                           |
-| `/llmeffort <none\|minimal\|low\|medium\|high\|xhigh\|max\|default\|status>` | Switch this channel's Local LLM `reasoning_effort` (persisted to `.env`) |
+Discord, Web, and Slack generate commands, arguments, and help from a shared catalog. `/help` lists currently enabled commands.
+
+| Command | Purpose |
+| --- | --- |
+| `/secret on\|off\|status` | Start, end, or inspect a secret conversation |
+| `/new` / `/stop` / `/retitle` | Start, stop, or retitle a conversation |
+| `/skill [name] [args]` / `/<skill-name> [args]` | List or run skills in the current conversation's Workspace |
+| `/agent list\|status\|set <id>\|reset` | Inspect or change the conversation's Agent; separate from delegated `agent run` work |
+| `/workspace status\|list\|use <name>\|set <name> <path>\|reset` | Inspect or change the working directory |
+| `/backend status\|models\|set\|reset` | Inspect or change backend, model, and effort |
+| `/schedule add\|list\|remove\|toggle` | Manage scheduled work |
+| `/settings [item] [value]` | Show settings or inspect/change a specific setting |
+| `/help` | Show enabled commands |
+| `/autoreply <status\|on\|off\|default>` | Discord/Slack mention-free replies, when enabled |
+| `/threadmode <status\|on\|off\|default>` | Discord/Slack thread replies, when enabled |
+
+Standalone notification, reply-suggestion, bot-response, and Local LLM mode/effort commands are consolidated under `/settings`. Examples: Discord `/settings item:notify value:mention`, Web `/settings llmmode chat`. Items are `notify`, `replysuggestions`, `respondtobots`, `llmmode`, and `llmeffort`; omit the value for status or use `default` to reset. Notifications apply to the selected Discord channel, reply suggestions apply globally, bot responses apply to Discord globally, and Local LLM options apply to the current conversation/channel. The settings screen also allows channel-specific changes. Team browsing/editing lives in Web settings; `/team` is no longer registered.
+
+`/models` becomes `/backend models [type]`. Discord and Web share `/secret on|off|status`; `/restart` is no longer listed. Use the administrative CLI for restarting and the running-task button for extending time. The secret feature and stored settings are retained.
+
+Switching a Web Agent or Workspace creates a new conversation and keeps the old one intact. Switching is rejected while running. An assigned Agent owns its Workspace; use `/agent reset` before choosing an independent Workspace. `/new` retains the current Agent, Workspace, and backend override. Discord Workspace bindings still take effect on the next `/new`.
+
+Skill discovery and execution use the current conversation's Workspace. Direct names normalize to lowercase ASCII letters, digits, and hyphens. Reserved or ambiguous names remain available through `/skill`. Discord collects skills from registered Workspaces at startup and registers direct commands up to its command limit. Newly added or omitted skills remain available through `/skill`.
+
+In the Web UI, use the `/` button in the composer to open the picker and select a skill. You can click Run with optional arguments left blank. For a linked Discord or Slack conversation, the picker shows skills from that conversation's Workspace. Running a skill keeps the same conversation and delivers the input and result to the original chat.
+
+Slack accepts the same shared catalog as Discord, except `/retitle` because Slack has no independent thread title. Its 12 commands include `/autoreply` and `/threadmode`, which immediately affect Slack reply routing. Native commands require Slack App registrations: remove `/models`, `/restart`, and `/delete` and follow the [Slack setup list](slack-setup.md). Without registrations, ordinary mentions and natural-language requests remain available. Existing Telegram and LINE commands are unchanged.
 
 ### Backend Dynamic Switching
 
@@ -722,9 +781,9 @@ The setting is persisted in `CHANNEL_OVERRIDES` by channel ID and applies to thr
 channel from the next message without restarting xangi.
 `scope:global` (`--scope global` on Slack) updates `AGENT_BACKEND` / `AGENT_MODEL` / `AGENT_EFFORT` and the live default runner together. An effort is saved only when the selected model supports it. Active turns finish on their previous runner; subsequent turns use the new default. Explicit channel overrides remain unchanged.
 
-`/models [backend]` is shared by Discord, Slack, Web, Telegram, and LINE. Without an argument it checks every backend in `ALLOWED_BACKENDS`; with an argument it checks only that backend. It is read-only and does not change the current backend or model.
+Discord and Web use `/backend models [type]`; Slack also uses `/backend models [type]`; Telegram and LINE retain `/models [backend]`. Without an argument it checks every backend in `ALLOWED_BACKENDS`; with an argument it checks only that backend. It is read-only and does not change the current backend or model.
 
-`/models` dynamically reads the models available to the current account from each CLI's official discovery interface. It uses Codex `app-server model/list`, `cursor-agent models`, `grok models`, `opencode models`, and Agy 1.1.12 or later `agy --output-format json models`. If an older Agy explicitly rejects `--output-format`, xangi falls back to `agy models` and accepts both tab-delimited and legacy one-column output. Local LLM discovery uses Ollama `/api/tags` or the OpenAI-compatible `/v1/models` endpoint. A backend without an independent machine-readable discovery command, such as Claude Code or GitHub Copilot CLI, is reported as unsupported; xangi does not fill the gap with a hard-coded model list.
+Model discovery dynamically reads the models available to the current account from each CLI's official discovery interface. It uses Codex `app-server model/list`, `cursor-agent models`, `grok models`, `opencode models`, and Agy 1.1.12 or later `agy --output-format json models`. If an older Agy explicitly rejects `--output-format`, xangi falls back to `agy models` and accepts both tab-delimited and legacy one-column output. Local LLM discovery uses Ollama `/api/tags` or the OpenAI-compatible `/v1/models` endpoint. A backend without an independent machine-readable discovery command, such as Claude Code or GitHub Copilot CLI, is reported as unsupported; xangi does not fill the gap with a hard-coded model list.
 
 In the Web slash-command palette, selecting a backend for `/backend set` loads model choices from the same dynamic discovery result. Selecting a model then shows the effort choices supported by that backend/model combination. Web Project settings use the same model and effort discovery.
 
@@ -737,7 +796,7 @@ xangi tool models --backend codex
 xangi tool models --backend codex --use gpt-5.4 --effort high
 ```
 
-Use `status` to inspect current state or settings. The former settings action `show` is not accepted. `list` still lists registered entries, and `/team show id:` still displays a named Team definition.
+Use `status` to inspect current state or settings. The former settings action `show` is not accepted. `list` still lists registered entries, and Team definitions are available in Web settings or `xangi team show`.
 
 For natural-language setting changes, the agent uses `runtime_settings` rather than executing an arbitrary slash-command string. It accepts structured and validated `status` / `set` / `reset` actions for `backend`, `llmmode`, `autoreply`, `notify`, `threadmode`, `replysuggestions`, and `respondtobots`, then writes through the same persistence path as the native commands. In a Discord thread, pass the parent channel ID via `--channel`.
 
@@ -771,9 +830,9 @@ In a Docker environment, `.env` lives outside the container and cannot be modifi
 
 On Discord, `/workspace status` also shows the selected agent and its workspace path. The current session refers only to the channel or thread where the command is invoked. An unassigned session in the parent channel does not mean that its threads have no workspace; check each thread for its session path.
 
-In Settings → Channels, select a Discord or Slack channel and save a registered workspace. Choose “既定のワークスペースを継承” to clear the channel override. Changes apply after the next `/new`; existing conversations keep their workspace. When an agent is assigned, its workspace is shown and individual workspace changes are disabled. Edit that workspace in the agent settings.
+In Settings → Channels, select a Discord or Slack channel and save a registered workspace. Choose “既定のワークスペースを継承” to clear the channel override. With no Agent assigned, changes apply after the next `/new`. With an Agent assigned, the channel setting updates the Agent’s workspace and applies from the next normal turn in the channel and its threads.
 
-Discord and Slack can select a working directory per channel. Threads inherit the parent channel binding. A binding change never rewrites an existing session; it takes effect for the next session after `/new`.
+Discord and Slack can select a working directory per channel. Threads inherit the parent channel binding. A turn in progress keeps the workspace selected when it started.
 
 | Command                                 | Description                                            |
 | --------------------------------------- | ------------------------------------------------------ |
@@ -848,7 +907,7 @@ Use case: run multiple xangi instances (e.g. xangi-prod=Claude / xangi-dev=Local
 #### Constraints / Known Limitations
 
 - Responding to bot messages still requires the normal gate: **mention / DM / channel enabled via `/autoreply`**. Whitelisting a bot via `RESPOND_TO_BOTS` does not make it reply across all channels. To test bot-to-bot replies, enable `/autoreply` in the test channel.
-- `xangi tool discord_send` always sends with `allowed_mentions: { parse: [] }` to suppress notifications. As a result, mentions (`<@user_id>` / `<@&role_id>` / `@everyone`) embedded in messages sent via `xangi tool` are _not_ parsed into `message.mentions` on the receiving side (Discord-spec behaviour). Mention-based triggers from another bot using `xangi tool discord_send` will therefore not fire.
+- `xangi tool discord_send` leaves `allowed_mentions.parse` empty to suppress mentions in the message body and also suppresses the reply's author mention. As a result, mentions (`<@user_id>` / `<@&role_id>` / `@everyone`) embedded in messages sent via `xangi tool` are _not_ parsed into `message.mentions` on the receiving side (Discord-spec behaviour). Mention-based triggers from another bot using `xangi tool discord_send` will therefore not fire.
 - Lifting that mention suppression would require an opt-in flag on `xangi tool discord_send` (out of scope of this feature).
 
 ### Message Split Separator
@@ -874,7 +933,9 @@ The above response is sent as two separate messages to Discord or Slack. When ac
 
 `/restart` and `xangi tool system_restart` are low-level operations that ask the running xangi process to gracefully shut down. The external supervisor, such as Docker, pm2, or systemd, is responsible for starting xangi again.
 
-To restart the xangi instance handling the current conversation, call `xangi tool system_restart` directly instead of delegating a delayed restart to a child process or scheduler. A successful response means that the restart request was accepted; confirm completion from the new process status, start time, and startup log. To operate a different clone, run that clone's `./bin/xangi service restart` directly and wait for completion.
+To restart only the app handling the current conversation, call `xangi tool system_restart` directly. To restart both the app and local worker, use `xangi restart`. A successful response means that the restart request was accepted; confirm completion from the new process status, start time, and startup log. To operate a different clone, run that clone's `./bin/xangi service restart` directly and wait for completion.
+
+A dedicated Bot's `system_restart` requests a restart of its main instance over the existing parent-child IPC channel. The child's own restart permission remains disabled; the parent checks its own `XANGI_SELF_LIFECYCLE` permission and persisted state before accepting. Restarting the parent temporarily disconnects its dedicated Bots too. The response confirms acceptance, not recovery. An IPC disconnect or timeout reports an unknown outcome and asks for a status check without retrying automatically. For PM2 checkouts, `service start/restart` deletes and recreates an existing registration, so it refuses to replace the caller itself or an ancestor process before deleting anything. It also stops if target PIDs or caller ancestry cannot be verified. Calls from an independent administrator terminal and the independent job used by `xangi restart` remain supported.
 
 Self restart permission is configured by the administrator in `.env` with `XANGI_SELF_LIFECYCLE`. It is not a runtime setting that the AI changes. Shutdown cannot be guaranteed from inside xangi itself, so stopping xangi is handled by the external lifecycle manager such as Docker, pm2, or systemd.
 
@@ -1047,12 +1108,20 @@ XANGI_WORKSPACE=/home/user/my-workspace
 
 ## Extension Integration
 
+Extension registration, lifecycle, and authentication belong to a xangi instance. Workspaces and agents under the same xangi use its shared extensions. When `XANGI_TOOL_SERVER` is present, `extension link / list / unlink` target the same parent xangi as `start / status`; they never read or write the calling workspace registry. For dedicated Discord and Slack bots, the child process's tool server forwards extension commands, including registry, lifecycle, and API requests, to the parent process. Relative manifest paths are resolved against the caller's current directory. Connection or operation failures never fall back to a local registry.
+
+Without `XANGI_TOOL_SERVER`, shell `link / list / unlink` retain local registry access for offline setup. The path is selected from `XANGI_EXTENSIONS_FILE`, `DATA_DIR/extensions.json`, `WORKSPACE_PATH/.xangi/extensions.json`, then the OS default configuration location. Use the tool server supplied by the parent to manage a running instance. No existing registry or extension data needs moving. Extension startup continues to use the parent xangi's default workspace. Data scope, such as search roots or task storage, follows each extension's configuration; it does not automatically switch to the calling workspace.
+
+Use `extension create` to obtain the bundled AI development guide and separate template publication target (or local path in a dev checkout). The current conversational AI reads it and selects UI, device ingress, and AI execution features as needed. The command itself creates neither files nor conversations. See the [development guide](extension-development.md#development-command-entry-point).
+
+To build an extension, read the [extension development guide](extension-development.md) for design principles, development with AI, current contracts, and compatibility. This section covers operation and usage.
+
 Extension browser UIs, HTTP APIs, WebSockets and SSE can share the host Web UI port. The entry is `/api/extensions/<id>/ui`; service requests use `/api/extensions/<id>/service/`. Bind internal services to automatically allocated loopback ports and use relative asset/API/WebSocket URLs. Existing single-HTML UIs remain supported. A separate app can return `location.replace(new URL('./service/', location.href).href)` from its declared UI entry and serve the app at its service root.
 
 The proxy supports GET/HEAD/POST/PUT/PATCH/DELETE, binary request bodies up to 32 MiB, and streamed responses. Response headers have a 30-second deadline and WebSocket handshakes have a 10-second deadline; SSE duration is unlimited. The browser origin is checked before the host supplies the extension bearer token. Host credentials and identity headers are not forwarded. Cookies are namespaced and scoped per extension, and same-upstream redirects are rewritten under the service path; redirects to another origin are rejected. WebSockets require a same-host Origin. Restrict host access to intended users. Microphone and screen capture still require HTTPS or localhost on the host; device and external inference/voice connections remain separate.
 
 
-Add and manage external extensions from Extensions in the Web UI. Installation, configuration, stored data, standalone UI, and update instructions remain canonical in each extension repository instead of being duplicated in xangi documentation.
+Add and manage external extensions from Extensions in the Web UI. Expand `GitHubリポジトリから追加` to enter a public repository URL. Installation, configuration, stored data, standalone UI, and update instructions remain canonical in each extension repository instead of being duplicated in xangi documentation.
 
 `xangi extension restart --help` (or `-h`) prints help without taking action. `start`, `stop`, and `restart` require an extension ID. Use explicit `--all` only when every linked extension should be affected (for example, `xangi extension restart xangi-search` or `xangi extension restart --all`). The same guard applies to `xangi tool extension_runtime`.
 
@@ -1062,11 +1131,13 @@ Every managed child receives the parent xangi `XANGI_EXTENSION_INSTANCE_ID`. Whe
 
 xangi-search, xangi-stackchan, xangi-even-g2, xangi-avatar, xangi-terminal, and xangi-dots are visible in the official catalog on a first run. Listing the entry does not fetch or execute its repository; after Add is selected, xangi pins and validates the public repository and starts a dedicated setup conversation. Users may still enter any public GitHub repository URL or configure trusted local development manifests.
 
+Open Community extensions to see GitHub repositories and links to their approved commits. Start setup checks the repository, extension ID, and commit against the fixed public catalog and downloads that exact commit. xangi opens the setup conversation after verifying the manifest ID. The official catalog and manual repository entry remain available if the community catalog cannot be loaded.
+
 An extension linked earlier through the CLI or deployment tooling still shows Setup while it is available. Selecting it opens the dedicated conversation from the repository setup document without stopping or reinstalling the extension. When the setup document contains a setting, workspace change, or optional feature that requires approval, the LLM presents the material difference, impact, and choices instead of deferring them to a generic recommendation or future request. It does not make the change before approval or report setup as complete while a choice remains pending. After setup, status, and doctor checks succeed, the LLM reads the extension README and relevant signals from the current workspace README, AGENTS.md, and top-level directory structure. It then proposes two or three uses matched to the user's goals and existing workflow. Each proposal includes why it fits, the first request or action to try, and the expected result. Recommendations alone do not modify the workspace or settings, and automation, external sending, or scheduled execution still requires separate confirmation.
 
 Selecting Remove on the Extensions page opens a dedicated `Remove: <displayName>` conversation instead of stopping and unlinking immediately. The LLM reads the repository setup document and README, then inspects the current workspace for extension-specific hooks, skills, `AGENTS.md` rules, schedules, and other settings. Before changing anything, it presents the exact paths or IDs, what would be removed or retained, and the impact. The user chooses whether to remove confirmed workspace integrations or retain workspace changes and only stop and unlink the extension. Only after approval does the LLM apply a minimal workspace diff and invoke a fixed tool owned by the current xangi parent process. The tool stops and unlinks the extension, verifies the registry and runtime state, and returns completion, hook reload timing, and restart requirements without using an arbitrary CLI from `PATH`. Downloaded source, extension-owned data, indexes, settings, and facts remain in place during a normal removal; a full purge requires a separate explicit confirmation. The low-level `DELETE /api/extensions/:id` remains available for automation and compatibility and only stops and unlinks.
 
-Extensions added from a public GitHub repository show Check for updates when their manifest declares `update.prepare`. Selecting it resolves the latest default-branch commit and opens a dedicated `Update: <displayName>` conversation. The conversation explains the installed and target commits, then invokes a fixed update tool owned by the xangi parent process. The tool revalidates the target commit, stops the extension, swaps the source, runs its update preparation, relinks, starts, and runs `doctor`. On failure it restores the previous source and, if the extension was running before the update, restarts and doctors that version. Added permissions or capabilities and changed entrypoints, agent backends, UI mappings, or update preparation commands require an additional explicit approval. After a successful update, the same conversation has the LLM compare the updated setup document and bundled skills with same-name workspace skills and related `AGENTS.md` rules. It proposes changes only for material API or workflow differences and includes the reason, target paths, and summary. Approval of the extension update does not authorize workspace edits, so skills and `AGENTS.md` remain unchanged until separately approved. Local manifests have no managed repository target and are therefore excluded; background automatic updates are also out of scope.
+Extensions added from a public GitHub repository show Check for updates when their manifest declares `update.prepare`. For extensions added from the official list or by URL, the check resolves the latest default-branch commit. For extensions added from the community catalog, it checks the currently listed commit. When the target differs from the installed commit, xangi opens a dedicated `Update: <displayName>` conversation. The conversation explains the installed and target commits, then invokes a fixed update tool owned by the xangi parent process. The tool revalidates the target commit, stops the extension, swaps the source, runs its update preparation, relinks, starts, and runs `doctor`. On failure it restores the previous source and, if the extension was running before the update, restarts and doctors that version. Added permissions or capabilities and changed entrypoints, agent backends, UI mappings, or update preparation commands require an additional explicit approval. After a successful update, the same conversation has the LLM compare the updated setup document and bundled skills with same-name workspace skills and related `AGENTS.md` rules. It proposes changes only for material API or workflow differences and includes the reason, target paths, and summary. Approval of the extension update does not authorize workspace edits, so skills and `AGENTS.md` remain unchanged until separately approved. Local manifests have no managed repository target and are therefore excluded; background automatic updates are also out of scope.
 
 Update preparation declares a program and arguments separately instead of a shell command string. xangi runs it without a shell, using the new source's final directory as the working directory.
 
@@ -1113,6 +1184,12 @@ The adapter token is not a platform credential, but it authorizes callers to inj
 ## Local LLM
 
 xangi's Local LLM backend uses the OpenAI-compatible API (`/v1/chat/completions`). It supports Ollama, vLLM, and other OpenAI-compatible servers (LM Studio, llama.cpp, etc.).
+
+### Token usage
+
+For non-streaming requests, xangi reads the input and output token counts from the inference server's response. For streaming requests, it reads those counts from a usage event in the stream. Both paths use the same format in the conversation log.
+
+When a turn receives multiple responses, such as after a tool call or regeneration, xangi adds their counts together. If any response lacks either count, xangi leaves the turn's token counts unset and analytics treats them as unmeasured. A zero reported by the inference server is recorded as measured usage.
 
 ### Stopping a running task
 
@@ -1476,6 +1553,22 @@ Writes that fail are reported via `console.warn` only — the logger never throw
 
 ## Security
 
+### Known secret filter
+
+`XANGI_SECRET_FILTER_ENABLED` defaults to `true` (ON). Set it to `false` to disable this known-value filter's masking, send blocking, and AI warning instructions. It is also available under Settings → Security → Known secret filter in the Web UI (Japanese label: 既知の秘密情報フィルタ). Saved changes apply after restart.
+
+The filter matches exact secret values already loaded into the environment, including their JSON-escaped and URL-encoded representations. It includes variables named `TOKEN`, `PASSWORD`, `PASSWD`, `SECRET`, `API_KEY`, or `PRIVATE_KEY`, and names ending in an underscore followed by one of those suffixes. Empty values are excluded. Register custom names with `XANGI_SECRET_FILTER_ENV_KEYS=DATABASE_URL,MY_CREDENTIAL`; list names, never secret values.
+
+- Prompts, userText, hook-added context at the common runner boundary, and Local LLM tool results are masked with `[REDACTED_SECRET]`. Local LLM tool arguments containing known values are rejected before execution.
+- A common-runner response containing a known value becomes a blocked-send notice and loses its structured attachments. Streaming holds possible secret prefixes across chunks. Previously delivered ordinary text is not recalled.
+- Discord tools inspect original arguments, request bodies, and actual attachment bytes before API calls. Authentication headers are intentionally excluded. History and search previews mask the full original message body before shortening it to 200 characters.
+- The shared attachment-result builder checks filenames and UTF-8 file contents, blocking unreadable files too. Security rejections do not trigger attachment recovery.
+- `/api/execute` results/errors, common-runner tool displays/questions, `privacyConsole` diagnostics, and supported trajectory fields are also masked.
+
+When managed input or tool results are masked, or a tool operation is blocked, the AI receives a fixed instruction to warn the user, avoid reproducing the secret or original text, and avoid resending through encoding, splitting, or another route. This is advisory: it does not guarantee user notification and is not an independent application alert. If the final response itself contains a secret, the application still replaces it with the blocked-send notice. No extra LLM request is made solely to deliver a warning.
+
+This reduces leakage only on covered paths. It does not guarantee detection of unknown secrets, partial disclosure, arbitrary encoding/splitting, images, or compressed files. Entropy and ML behavior detection are not included. External CLI file access, internal tool results, CLI-owned logs/history, direct network traffic, existing management APIs, and secrets outside the loaded environment are not covered. Files can change after shared attachment inspection; `media_send` instead uploads the same bytes it inspected. This is not isolation against arbitrary code running as the same OS user. Restrict unmonitored egress separately. Short values also match exactly and can cause false blocks; avoid non-secret values in automatically detected credential variables.
+
 ### Environment Variable Whitelist
 
 Environment variables passed to the AI agent (CLI spawn / Local LLM exec) are managed in `src/safe-env.ts`. Only variables listed in the whitelist are passed; secrets like `DISCORD_TOKEN` are not accessible to the AI.
@@ -1614,13 +1707,27 @@ Shared completion-display settings:
 
 ### Web Chat UI
 
+<p>
+  <img src="../images/chat-desktop.png" width="640" alt="Desktop Web Chat discussing a fictional notes app, with conversation history on the left and messages and composer on the right">
+</p>
+
+<p>
+  <img src="../images/chat-mobile.png" width="320" alt="Mobile Web Chat discussing a fictional notes app in Japanese">
+</p>
+
+These screenshots show the Web Chat UI with a fictional notes app discussion in Japanese. The messages, history, and reply suggestions are dummy data. On mobile, use the bottom navigation to switch between features. See the [capture instructions](../readme-screenshots.md) to reproduce the screenshots.
+
 Ordinary Web UI/API reads and mutations reject foreign Origin headers and do not advertise wildcard CORS. Clients that omit Origin, such as the CLI, continue to work. Extension device ingress retains cross-origin access under its separate Bearer authentication contract. Tool Server command execution and GitHub token issuance are restricted to loopback clients; do not expose these local-only APIs through an external proxy.
 
 Explicit global backend/model/effort changes made through settings survive restart and override the initial setup choice. Arbitrary startup environment values do not override setup. The internal persisted `XANGI_GLOBAL_BACKEND_OVERRIDE` flag distinguishes an explicit settings change.
 
-The composer grows with the message and returns to a single-line height after sending. Its height also updates when text changes programmatically, such as when inserting a suggestion.
+The composer grows with the message and returns to a single-line height after sending. Its height also updates when text changes programmatically, such as when inserting a suggestion. On desktop, Enter sends and Shift+Enter inserts a newline. On iPhone, iPad, and Android, Enter inserts a newline; use the send button to send. Resizing or rotating the screen does not change these controls. Ctrl+Enter or Cmd+Enter also sends, including with an external iPad keyboard. Confirming an active IME composition does not send.
+
+You can type and attach files during a response. Select **完了後に送信** (send after completion) to queue inputs in order while this pane remains open. Each queued input can be cancelled individually. Stopping a turn or a send error pauses the remaining queue; select **待機中の送信を再開** to resume. Automatic dispatch preserves your current draft. Queued inputs are held only in the pane and are lost on reload or when the pane is closed.
 
 `/settings` exposes all seven settings supported by the shared `runtime_settings` dispatcher (backend, llmmode, autoreply, notify, threadmode, replysuggestions, and respondtobots), plus allowlisted non-secret startup settings used in normal operation. For a channel override, choose the platform and then select a channel by the name loaded from that connection; xangi retains the corresponding channel ID as the saved value. Each control shows the selected channel's saved setting and currently effective value. Every item is labeled as applying immediately, on the next turn, or after restart.
+
+Use the links at the top to jump to Display, Workspaces, Agents, Teams, Connections and API Keys, or Startup Settings. Select a startup group heading to expand its settings.
 
 The startup settings API validates each allowlisted field and writes it to the existing `.env` file without mutating the running process. Write-only inputs can save connection tokens, allowed-user values, and AI-provider API keys to the existing `SecretStore`. Stored secret values are never returned to or redisplayed by the Web UI; it receives only configured/not-configured status. Restart xangi after saving. Explicit environment variables continue to take precedence, and arbitrary environment variable names are rejected.
 
@@ -1651,11 +1758,13 @@ While an attachment is transferring, desktop and mobile show its name, position 
 
 Web Chat uses React + Vite and supports new conversations, paged session search, up to eight restored panes, paged history, Markdown, edit/delete/copy actions, attachments, stop and timeout extension, reply suggestions, and the slash-command/skill GUI. Both user messages and xangi replies are rendered as Markdown; editing and copying use the original text. When a Web or Discord conversation is stopped during a response, the partial response is retained in the conversation history. A compact status line below each pane shows the current model, the currently effective runner cwd for that Session, and context usage from the last completed turn. The cwd matches the workdir injected into each turn's runtime context; a `cd` performed only inside a one-off shell is not persistent. Unavailable values are omitted, and the path is truncated on narrow screens. Its shared navigation is Chat / Files / Schedules / Monitor; `/schedules` creates, edits, pauses, and deletes jobs for Web, Discord, Slack, and Telegram. Each Web run starts a fresh conversation and can be assigned to an optional Project. Clicking a session title opens it in the current pane; after adding an empty pane with `＋ Pane`, the same action displays a session there. Every message originating from Web, Discord, or Slack has a `/chat/<appSessionId>#message-<messageId>` link action. Opening it scrolls to and highlights that message. Pasting it into Discord or Slack connected to the same xangi instance quotes only that one message as untrusted data rather than instructions. HTTP directed requests store history and provider context in one regular Web session per source instance. For a Discord session, selecting `このDiscordで続ける` submits Web input directly to the shared execution service using the same conversation and provider context. After successful AI completion, the user text and attachments are posted to the original Discord channel or thread, followed by the answer and output files. Message headers distinguish `👤 ユーザー（Web）` (Web user) from `🤖 AI：<agent name>`. Without a selected agent, the working directory name is used. The connected Bot account remains the author; Web-only commands are unavailable. `Web会話として分岐` creates a separate Web session that inherits the source history. Slack sessions also support continuation in the original conversation using `このSlackで続ける`.
 
+Single Markdown line endings render as line breaks by default. Toggle **Markdownの改行をそのまま表示** (Preserve Markdown line breaks) in the file list’s **表示** (Display) menu. Turn it off to restore standard soft-break rendering. This preference is saved for the same browser and origin, shared by chat (both user and AI messages) and file Markdown previews, and synchronized with other open tabs. Code blocks, explicit hard breaks, and original text used for editing and copying are preserved. If browser storage is blocked, a message explains that the change applies only to the current page.
+
 Directed requests use bearer-authenticated HTTP to URLs registered in `INTER_INSTANCE_CHAT_PEERS` by default. `INTER_INSTANCE_CHAT_ALLOWED_PEERS` accepts a comma-separated inbound allowlist; when unset or `*`, any instance holding the shared token is allowed.
 
 Web Projects group conversations and shared context. See Shared projects and agents below for management and migration.
 
-The same server exposes a browser/editor for the configured `WORKSPACE_PATH` at `http://localhost:<WEB_CHAT_PORT>/workspace`. It browses directories and edits files up to 1 MiB, including Markdown, text, JSON/JSONL/YAML/TOML, common C/C++, Rust, Go, Astro, Vue, Svelte, and Sass-family source formats, plus logs, diffs, patches, TSV, and CFG files. Markdown can switch between editing and preview, and `Ctrl/Cmd+S` saves. Choose the workspace in the labeled top bar. The `表示` menu provides sorting by name or modification time and filtering by Markdown frontmatter `tags`. In the two-column layout, including on iPad, use the same top-bar `☰` button as Chat to hide or show the file list without losing edits or its width. The file list width can be changed with dragging or arrow keys; on phones, the file list and editor switch as full-screen views. Text-file references in Web Chat answers open this screen through `/workspace?path=...`; a `:12` or `#L12` location opens edit mode and selects that line. Edit mode shows line numbers by default. The `行番号` (line numbers) checkbox in the header toggles them and remembers the preference in the same browser. With line numbers enabled, long lines scroll horizontally instead of wrapping; disabling them restores wrapping. Markdown and HTML previews do not show line numbers. The `Open raw` header action keeps the direct-file response available. `MEDIA:` inside fenced or inline code remains explanatory text instead of becoming media.
+The same server exposes a browser/editor for the configured `WORKSPACE_PATH` at `http://localhost:<WEB_CHAT_PORT>/workspace`. It browses directories and edits files up to 1 MiB, including Markdown, text, JSON/JSONL/YAML/TOML, common C/C++, Rust, Go, Astro, Vue, Svelte, and Sass-family source formats, plus logs, diffs, patches, TSV, and CFG files. Relative file links in Markdown previews resolve from the document’s folder and retain the selected workspace. Markdown can switch between editing and preview, and `Ctrl/Cmd+S` saves. Choose the workspace in the labeled top bar. The `表示` menu provides sorting by name or modification time and filtering by Markdown frontmatter `tags`. In the two-column layout, including on iPad, use the same top-bar `☰` button as Chat to hide or show the file list without losing edits or its width. The file list width can be changed with dragging or arrow keys; on phones, the file list and editor switch as full-screen views. Text-file references in Web Chat answers open this screen through `/workspace?path=...`; a `:12` or `#L12` location opens edit mode and selects that line. Edit mode shows line numbers by default. The `行番号` (line numbers) checkbox in the header toggles them and remembers the preference in the same browser. With line numbers enabled, long lines scroll horizontally instead of wrapping; disabling them restores wrapping. Markdown and HTML previews do not show line numbers. The `Open raw` header action keeps the direct-file response available. `MEDIA:` inside fenced or inline code remains explanatory text instead of becoming media.
 
 Set `WORKSPACE_BROWSER_EXCLUDE=logs,skills,hooks,tmp/web-uploads` to hide directories from the list by exact workspace-relative path. `hooks` matches only the root directory (`src/hooks` remains visible); a trailing `/` is optional. Unset or empty means no exclusions. The list shows the number of directories hidden by settings. Direct links still allow viewing and editing. Changes apply to all workspaces after restart.
 
@@ -1675,7 +1784,7 @@ Workspace API:
 
 The same server exposes a session monitor with status controls at `http://localhost:<WEB_CHAT_PORT>/monitor`. It automatically groups Sessions into Working and Completed columns, with All / Chat / Web filters. Errors and aborted turns remain in Working and use the card's status label and colored dot. When a Session has a progress card, its list card shows the current step and completed-step count, while its details show every step with textual Pending / Current / Completed labels plus the optional note. The AI usage area includes every provider whose quota was retrieved from an official structured source, even when that provider has no current Session. Supported sources are Codex app-server, the GitHub Copilot SDK, Antigravity statusline JSON, and the Claude Code CLI. Account windows refresh every 60 seconds and provider cards can be collapsed or hidden with the preference saved in the browser. Selecting a card first opens its details. Backend, model, effort, and the last confirmed context usage are shown in the detail panel; unavailable values are not estimated. State, Discord or Slack destination, completed turn count, update time, and event history remain visible. Channel, thread, session, and other internal IDs stay collapsed until requested. The Open conversation action then navigates to `/chat/<appSessionId>`. Completed Sessions remain visible for 24 hours and can be resumed or branched from history. Claude Code context comes from its CLI result event, and its account usage comes from the CLI's standard stream-json control request (`get_usage`). No TUI scraping or statusline setup is required, and calling it does not invoke a model (so it does not consume quota). The CLI marks this response shape Experimental, so a format change may cause the Claude Code window to stop appearing. Account windows are unavailable, and therefore not shown, when using an API key, Bedrock, or Vertex. After the initial fetch, `GET /api/sessions/stream` carries turn start, progress-card, completion, and context-update snapshots instead of polling the Session list.
 
-The same server exposes schedule management at `http://localhost:<WEB_CHAT_PORT>/schedules`. `GET /api/schedules` returns every platform's schedules and scheduler state, while `POST /api/schedules` creates Web, Discord, Slack, or Telegram jobs. Web jobs may include an optional `projectId` and create a fresh Web conversation when they run. `PATCH /api/schedules/:id` changes the job contents or enabled state, and `DELETE /api/schedules/:id` removes a schedule.
+The same server exposes schedule management at `http://localhost:<WEB_CHAT_PORT>/schedules`. Expand `予定を追加` to create a schedule or select `編集` on an existing schedule to open its editor. `GET /api/schedules` returns every platform's schedules and scheduler state, while `POST /api/schedules` creates Web, Discord, Slack, or Telegram jobs. Web jobs may include an optional `projectId` and create a fresh Web conversation when they run. `PATCH /api/schedules/:id` changes the job contents or enabled state, and `DELETE /api/schedules/:id` removes a schedule.
 
 AI usage note: Each account window uses a filled bar for actual usage. When an official source supplies the window duration, as Codex does, or the window definition fixes it, as Claude Code's five-hour and weekly windows do, a dashed marker shows expected pace calculated from elapsed time. For Claude Code, xangi shows only the five-hour, weekly, and per-model weekly windows; it does not show extra credit balances or other dollar amounts. Antigravity groups the five-hour and weekly windows under Gemini and third-party models. It does not supply a duration, and an unused bucket may report a moving reset time, so xangi does not estimate pace for Antigravity. Configure Antigravity once with `/statusline "/path/to/xangi/bin/xangi-antigravity-statusline" --data-dir "/absolute/path/to/state"`; the helper atomically stores the official JSON payload in `DATA_DIR/antigravity-status.json` and retains the last official quota when an update omits quota. When Agy reports an estimated session `cost`, the Session detail shows that provider-reported value without xangi estimating an amount or currency.
 
@@ -1791,6 +1900,28 @@ When `SKIP_PERMISSIONS=true` (the default), xangi passes `--always-approve` to a
 
 ### Antigravity CLI (`AGENT_BACKEND=antigravity`)
 
+To use a Google AI Studio key, set `GEMINI_API_KEY` in xangi's `.env`, Connections and API Keys, or `xangi settings`, then restart xangi. Without an effective key, Agy keeps its existing authentication behavior. To override a key saved in the settings UI, explicitly set `GEMINI_API_KEY=` in the environment or `.env` and restart xangi. With a key, xangi passes it as an environment variable and selects the Gemini provider for regular replies, streaming, and model discovery using the session-only `--settings '{"modelProvider":"gemini"}'`. This requires an Agy version that supports both that option and Gemini API key authentication. xangi does not modify persistent Agy settings or fall back to account sign-in after an authentication failure. [Official Agy authentication guide](https://antigravity.google/docs/install#using-a-gemini-api-key)
+
+Guided setup and `xangi rescue` also load the saved key and use the same authentication selection. The CLI gives the `.env` value precedence, including an explicit blank that disables the saved key.
+
+To choose an API model, set a Gemini API model ID such as `ANTIGRAVITY_API_MODEL=gemini-3.5-flash-lite` in `.env`. When a key is effective, xangi registers this model for the Agy session and explicitly selects it by default for regular replies, streaming, setup, and rescue. A model selected for the conversation takes precedence. No shared Agy settings file or executable adapter is required. Leaving this variable unset preserves Agy's existing model selection.
+
+The configured model appears in model discovery and is prioritized before Discord's 25-choice limit. Type part of a model name to filter other choices. A free API key does not grant access to every model: check [model pricing](https://aistudio.google.com/docs/pricing) and your project's rate limits. Registering a key does not make a model with zero free-tier quota usable.
+
+An inherited shell `GEMINI_API_KEY` also opts in. xangi reports the Agy authentication mode at startup when a key takes effect or Antigravity is the default backend. Connections and API Keys shows when an explicitly empty environment value overrides a saved key.
+
+Usage and billing belong to the Gemini API project. With a key configured, Monitor does not fetch Agy account quotas or display old statusline quota snapshots. Removing the key restores the previous behavior. If Agy cannot find a previous conversation (for example, after switching authentication) and xangi can confirm that the turn never started, xangi retries the request once without the old conversation history and notes the switch in the reply. If resuming fails for another reason, start a new conversation. Check the [official FAQ](https://antigravity.google/docs/faq) and applicable terms before using any authentication method.
+
+Starting with Agy 1.5.7, headless runs without a saved agent mode start in Auto where available. To retain Default, leave `ANTIGRAVITY_MODE` unset and select Default under Agent Mode in Agy's `/config` as the same OS user that runs xangi. This saves `agentMode: ""`. After upgrading, check permissions with a representative unattended task. `SKIP_PERMISSIONS=true` does not bypass protected commands or administrator approval policies.
+
+When `/models antigravity` lists Gemini 4 Hydrogen (XHigh), select its model ID (`gemini-4-hydrogen-xhigh`) and leave effort unset. XHigh is selected by the model ID, not by a separate Antigravity effort setting.
+
+Shared timeout error notifications stay short and exclude the partial answer. Ordinary Discord replies explicitly include it, adding an omission marker when the combined message exceeds 2,000 characters. Ordinary Telegram replies split the partial answer into messages. Scheduled runs and other commands using shared error notifications show only the short notice. Partial answers and raw JSON output are excluded from ordinary Error inspection and JSON serialization. Unknown stderr `AGY_ERROR.reason` values remain diagnostic-only and do not impose a termination reason or prohibit retry.
+
+Agy 1.5.0 print timeouts exit with code 3 and remain failures without automatic retries. xangi distinguishes `finished_reason: print_timeout`, displays the returned partial response with an unfinished-turn notice, and retains streamed text when the final response is empty. Validated `AGY_ERROR` diagnostics, including `reason` and task names present in the error text, are retained. Chat display limits still apply. A failed conversation ID is diagnostic only; it does not automatically establish a new channel binding or resume work.
+
+Although 1.5.0 removes the hidden 30-minute limit when no timeout is specified, xangi still supplies `--print-timeout` and enforces its own execution deadline. Older exit-0 `SUCCESS` partial responses retain their existing compatibility behavior.
+
 The default print-timeout margin allows time for startup and shutdown but does not guarantee delivery of partial output. If MCP initialization or other startup work exceeds this margin, shorten `ANTIGRAVITY_PRINT_TIMEOUT` further. An explicitly configured value is used unchanged.
 
 Agy 1.1.28 may return partial output with exit code 0 and `SUCCESS` when its print timeout expires. At process exit, xangi checks stderr for `[agy] print timeout after ... with turn in progress; returning partial output`, preserves the answer and conversation ID, and adds an unfinished-answer notice, including when the answer is empty. Nonzero exits, ordinary errors, and missing final result events remain errors. Request continuation in the same conversation; xangi does not automatically resend the task.
@@ -1803,7 +1934,7 @@ When an Agy 1.1.27+ JSON or stream-json final result contains `denied_actions`, 
 
 The statusline `conversation_title` is stored as supplemental information on the latest Antigravity session matching `conversation_id`. Monitor details display it as the provider conversation name without replacing the xangi title. It refreshes during usage retrieval using the existing statusline configuration.
 
-Monitor reads account quota with `agy --print /usage --output-format json`, falling back to the saved statusline snapshot on failure. Both paths identify the shared Gemini quota, Gemini 4 Argon quota, and shared Claude/GPT quota by bucket ID rather than display name. The `gemini-argon-wtu-weekly` bucket verified in Agy 1.4.0 appears as a dedicated Argon quota with its weekly usage and reset time; no five-hour bucket is invented. The official response describes Argon as a separate quota on Pro and part of the larger Gemini quota on Ultra. xangi displays only the buckets actually returned, without inferring them from the plan name, and preserves unknown buckets.
+Monitor reads account quota without starting a conversation using `agy usage --output-format json` (Agy 1.5.22 or later). It uses `agy --print /usage --output-format json` only when an older Agy rejects the `usage` subcommand as unsupported. If live quota is unavailable, Monitor falls back to the saved statusline snapshot. All paths identify the shared Gemini quota, Gemini 4 Argon quota, and shared Claude/GPT quota by bucket ID rather than display name. The `gemini-argon-wtu-weekly` bucket verified in Agy 1.4.0 appears as a dedicated Argon quota with its weekly usage and reset time; no five-hour bucket is invented. The official response describes Argon as a separate quota on Pro and part of the larger Gemini quota on Ultra. xangi displays only the buckets actually returned, without inferring them from the plan name, and preserves unknown buckets.
 
 The temporary model consultation syntax `/model <name> <prompt>` added in 1.1.27 is for the interactive CLI. Testing `agy -p '/model <name> <prompt>' --output-format json` on 1.1.27 returned `/model takes no arguments` with exit code 2, so xangi does not support it through headless execution. The default `--disable-slash-commands` behavior remains enabled.
 
@@ -1821,7 +1952,7 @@ After a five-second help timeout, xangi sends SIGTERM and escalates to SIGKILL o
 
 Headless Agy waits for MCP initialization before emitting the `init` event. If execution remains between the `Streaming` log and `init`, inspect the Agy log and MCP server startup state.
 
-Set `ANTIGRAVITY_MODE=accept-edits|auto|plan` to choose Agy's execution mode explicitly; leaving it unset inherits Agy's settings. Configuration is validated and normalized at startup regardless of the selected backend. Invalid values warn and are treated as unset, or fail startup with `XANGI_CONFIG_STRICT=true`. The existing help probe also checks for `--mode`. A transient failure retries only the help probe once within the same request. Each probe has a five-second deadline, and a timed-out process is stopped before retrying. Confirmed unsupported CLIs, two failed probes, and cancellation prevent the real prompt from starting. The task itself is never resent for detection. Since Agy 1.3.2, `--dangerously-skip-permissions` skips only tool approvals and no longer approves implementation plans. Use `ANTIGRAVITY_MODE=accept-edits` to avoid plan review in unattended runs. `auto` can still request approval, while `plan` follows the Artifact Review setting. Also set `SKIP_PERMISSIONS=false` to use Auto's tool review. Leaving it `true` continues to skip tool approvals regardless of mode.
+Set `ANTIGRAVITY_MODE=accept-edits|auto|plan` to choose Agy's execution mode explicitly; leaving it unset inherits Agy's settings. Configuration is validated and normalized at startup regardless of the selected backend. Invalid values warn and are treated as unset, or fail startup with `XANGI_CONFIG_STRICT=true`. The existing help probe also checks for `--mode`. A transient failure retries only the help probe once within the same request. Each probe has a five-second deadline, and a timed-out process is stopped before retrying. Confirmed unsupported CLIs, two failed probes, and cancellation prevent the real prompt from starting. The task itself is never resent for detection. Since Agy 1.3.2, `--dangerously-skip-permissions` skips only tool approvals and no longer approves implementation plans. Use `ANTIGRAVITY_MODE=accept-edits` to avoid plan review in unattended runs. `auto` can still request approval, while `plan` follows the Artifact Review setting. Also set `SKIP_PERMISSIONS=false` to use Auto's tool review. Leaving it `true` passes the skip-approval flag, but Agy 1.5.2+ still enforces protected-command checks and administrator policies.
 
 Agy 1.4.3 fixes ordinary file writes and edits rejected because of blank artifact details, along with failures to create empty files. xangi retains its workspace-write guidance and one-time recovery for older versions and other artifact-path errors.
 
@@ -1876,11 +2007,17 @@ When `SKIP_PERMISSIONS=true` (the default), xangi passes `--yolo` for the same n
 | `LOCAL_LLM_TOOL_SEARCH_ENABLED`         | Enable tool deferred loading (`tool_search`)                                           | `true`                                                           |
 | `LOCAL_LLM_TOOL_SEARCH_LIMIT`           | Max tools returned per `tool_search` call                                              | `8`                                                              |
 | `LOCAL_LLM_ALWAYS_LOADED_TOOLS`         | Always-loaded tool names (comma-separated). Tools not listed are deferred              | `read,write,edit,exec,glob,grep,send_file,web_fetch,tool_search` |
+| `LOCAL_LLM_LOOP_SIMILAR` | Similar-loop detection (`on` / `off`); three consecutive identical calls are always blocked | `on` |
+| `LOCAL_LLM_LOOP_SIMILAR_THRESHOLD` | Similarity threshold (greater than 0 and at most 1) | `0.85` |
+| `LOCAL_LLM_LOOP_SIMILAR_MATCH_COUNT` | Prior similar matches before blocking (positive integer, excludes current call) | `2` |
+| `LOCAL_LLM_LOOP_WINDOW` | Similarity history only (at least match count, at most 1024) | `8` |
 | `EXEC_TIMEOUT_MS`                       | Exec tool timeout (milliseconds)                                                       | `120000`                                                         |
 | `WEB_FETCH_TIMEOUT_MS`                  | web_fetch tool timeout (milliseconds)                                                  | `15000`                                                          |
 | `LOCAL_LLM_READ_MAX_BYTES`              | read tool file size limit (bytes)                                                      | `524288` (512KB)                                                 |
 | `LOCAL_LLM_READ_JSON_MAX_BYTES`         | read tool JSON file size limit (bytes)                                                 | `5120` (5KB)                                                     |
 | `LOCAL_LLM_WRITE_MAX_BYTES`             | write tool content size limit (bytes)                                                  | `524288` (512KB)                                                 |
+
+Loop settings are read when the runner is created. Invalid numbers or a window smaller than the match count reset all three numeric settings to defaults while preserving `off`. Empty values use their individual defaults; any value other than `off` enables `LOCAL_LLM_LOOP_SIMILAR`. Comparisons stay within the same tool. For `read`, only matching target paths resolved against the workspace count as similar. Existing symlink aliases resolve to the same target; path digits and case are preserved rather than uniformly normalized away. Sequential reads of different files are allowed. `exec` retains similarity checks on the entire command; use `LOCAL_LLM_LOOP_SIMILAR=off` to work around false positives when changing target files. Three consecutive identical calls remain blocked, and successful write/edit calls still reset history.
 
 For hybrid Qwen3 models on local OpenAI-compatible servers (vLLM/SGLang), `LOCAL_LLM_THINKING` is sent as `chat_template_kwargs.enable_thinking` for both streaming and non-streaming requests. Explicit `reasoning_effort` takes priority: `none` disables thinking, other values enable it. Channel/per-call effort overrides the environment default. This extension applies to model names beginning with `qwen3` (optionally after a namespace), excluding names containing `thinking`; arbitrary aliases require server-side configuration. OpenRouter, Ollama and other model families retain their existing behavior. Thinking consumes the same output token budget as the answer; test with an adequate budget before enabling it.
 
@@ -1890,6 +2027,7 @@ For hybrid Qwen3 models on local OpenAI-compatible servers (vLLM/SGLang), `LOCAL
 | Variable | Description |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------- |
 | `SLACK_BOT_TOKEN` | Slack Bot Token (xoxb-...) |
+| `SLACK_USER_TOKEN` | Optional user OAuth access token for explicit `--as user` operations |
 | `SLACK_APP_TOKEN` | Slack App Token (xapp-...) |
 | `SLACK_ALLOWED_USER` | Allowed user ID |
 | `SLACK_AUTO_REPLY_CHANNELS` | Channel IDs to respond without mention |
@@ -2022,9 +2160,17 @@ Use the bundled `current/bin/xangi-antigravity-statusline` helper with `--data-d
 
 ## Shared projects and agents
 
-Select a project in the chat sidebar to show its conversations, or select “All conversations” to clear the project filter. Use “+” beside the Projects heading to create a project and the row’s “…” to open settings directly and edit its name, shared instructions, default agent and connected channel. Click the Projects heading to hide or show the entire list; the collapsed state persists across reloads in the same browser. Collapsing keeps the selected project and conversation filter; use “All conversations” to clear the filter. With more than five projects, expand the list with “Show all”. Open app-wide settings from the bottom of the sidebar.
+Select a project in the chat sidebar to show its conversations, or select “All conversations” to clear the project filter. Use “+” beside the Projects heading to create a project and the row’s “…” to open settings directly and edit its name, shared instructions, and default agent. Click the Projects heading to hide or show the entire list; the collapsed state persists across reloads in the same browser. Collapsing keeps the selected project and conversation filter; use “All conversations” to clear the filter. With more than five projects, expand the list with “Show all”. Open app-wide settings from the bottom of the sidebar.
 
-Projects group conversations and shared instructions. Agents independently define a name, basic instructions, workspace and AI settings. Projects can select a default Agent or Team for new conversations and connect a Discord or Slack channel. Outside a Project, new conversations can select any registered agent. Moving a conversation between projects preserves its selected agent. Selected Agents take precedence; clear the Agent before changing individual settings.
+Select an agent above Projects to filter the conversation list. “New conversation” starts a conversation with that agent, and the gear on the agent row opens its settings directly. Choose an image under Avatar to show it in the sidebar and full agent list. Without a custom avatar, the UI shows a still frame of the agent’s pet when available, or the agent’s initial. The still frame is available even if conversation pet display is off. Resetting restores this display.
+
+“Show pet in conversations” is saved per agent and on by default. When an agent has a pet, its sprite appears in the center of the conversation header and reacts to idle, thinking and responding states. Reduced-motion preferences show a still frame. If an agent has no pet, “Request creation” opens a Web conversation with that agent and asks xangi to create a compatible sprite. The Web UI looks for `assets/xangi-pets/<URL-encoded agent ID>/pet.json` in the workspace first, then uses the shared xangi-pets location `assets/xangi-pets/pet.json`.
+
+Use “Conversation status” below “All conversations” to filter by All (the default), Incomplete, or Completed. The filter combines with project, agent, search, and source filters. Reloading resets the status filter to All.
+
+On desktop, drag the right edge of the chat sidebar to resize it; the width persists across reloads in the same browser. Focus the divider to use Left/Right (Shift for larger steps) or Home/End. Double-click to restore the default width, or press Escape during a drag to cancel. Narrowing the window keeps your saved width. Mobile keeps the existing drawer controls.
+
+Projects group conversations and shared instructions. Agents independently define a name, basic instructions, workspace and AI settings. Projects can select a default Agent or Team for new conversations. Outside a Project, new conversations can select any registered agent. Moving a conversation between projects preserves its selected agent. Selected Agents take precedence; clear the Agent before changing individual settings.
 
 See [Shared projects and agents](design.md#shared-projects-and-agents).
 
@@ -2032,14 +2178,14 @@ For rollback, stop xangi and restore the pre-upgrade backup as a set. The legacy
 
 The Agents section in Settings supports creating, editing and deleting agents and shows their names, roles and models. The Projects screen links directly to the Agents and Workspace sections in Settings. The new-conversation selector always offers every registered agent. Agents used by open or running conversations cannot be deleted; closed conversations do not block deletion.
 
+If deleting an agent fails, the confirmation dialog stays open and displays the reason. Remove agents used as Team leaders or members from the Team settings first. You can cancel or retry from the confirmation dialog.
+
 
 ### Channel agents and precedence
 
-Select a Project in the Web sidebar and configure its default Agent or Team and connected Discord or Slack channel. Manage Agents and Teams in Settings.
+In Agent Settings, choose one Discord or Slack work channel per Agent. If the selected Agent has a work channel, New conversation shows the destination in the composer, and the first message creates a thread there. If no Agent is selected, the conversation starts on the Web without an assignee, including within a Project. Conversations with an Agent that has no work channel also start on the Web.
 
-Each Project can connect one channel, and a channel cannot belong to multiple Projects. New conversations and scheduled channel runs use the Project's shared instructions and assignee. Existing conversations and past logs are not imported; existing conversations retain their settings after changes or unlinking. If no Project assignee is set, the channel Agent takes precedence over the global default. Agents and Teams assigned to a Project cannot be deleted.
-
-Send a message from New in a connected Project to create a thread in its channel. Continue the same conversation from Web or Discord/Slack; Web input also appears in the connected channel. Normal mention and auto-reply settings apply. Web supports text and file attachments in this mode. Select files with the attachment button; files can be sent without text (up to 10 per send). Attachments are retained after a failed send. Web-only commands and bidirectional edit/delete synchronization are not supported.
+Continue the same thread from Web or Discord/Slack. Web input appears in the thread, and text and attachments are supported. When an Agent has a dedicated Bot or App for that service, its account lists the available channels, creates the thread, and handles replies. Check the connection if the dedicated Bot is unavailable, disabled, or more than one connection is enabled.
 
 Choose a secret conversation from the dropdown beside New. Secret conversations stay in Web and do not inherit the Project's default assignee. Use End and discard to finish them.
 
@@ -2048,9 +2194,9 @@ Team and child-agent conversations appear in the same Project as their parent. U
 
 Discord/Slack support `/agent list`, `/agent status`, `/agent set <ID>` and `/agent reset` (Discord uses the `id` option, with live choices searchable by agent name or ID). Web Settings also provides platform, channel and Agent selection. Register `/agent` in your Slack App's Slash Commands before using it.
 
-A selected Agent supplies the complete backend/model/reasoning/workspace bundle. Individual channel settings remain stored but inactive; clearing the Agent restores them. Missing values use instance or backend defaults, never a model belonging to another backend. Individual model/workspace mutations are rejected while an Agent is selected.
+A selected Agent supplies the complete backend/model/reasoning/workspace bundle. Individual channel settings remain stored but inactive; clearing the Agent restores them. Missing values use instance or backend defaults, never a model belonging to another backend. On a channel with an assigned Agent, changes to backend, model, reasoning, Local LLM mode, and workspace are saved to the Agent. The next normal turn starts a new session with the updated settings and preserves the previous conversation history. In-flight turns, secret chats, existing Project conversations, and follow-ups in existing Agent work threads retain their snapshots. Notifications, auto-reply, and thread mode remain channel settings. Edit the default Agent’s AI in the global settings. A dedicated Discord Bot also accepts `/backend set` in its assigned work channel.
 
-Changing or clearing an Agent is rejected during processing and starts a new session on the next message, preserving messages and files. Discord threads use their parent channel's Agent; Slack threads use their channel's Agent. Per-thread Agent overrides are outside this version. External sessions snapshot Agent settings at creation, so edits apply to new sessions. Scheduled runs also use Agent instructions and workspace.
+Changing or clearing an Agent is rejected during processing and starts a new session on the next message, preserving messages and files. Discord threads use their parent channel's Agent; Slack threads use their channel's Agent. Per-thread Agent overrides are outside this version. External sessions snapshot Agent settings at creation. Edits made directly in Agent Settings apply to new sessions. Scheduled runs also use Agent instructions and workspace.
 
 `xangi agent delete <ID>` shares Web deletion rules. Channel bindings and open/running conversations block deletion and are identified in the error. After unbinding and closing conversations, deleting an Agent preserves conversation text and workspace files.
 
@@ -2077,16 +2223,19 @@ xangi workspace list
 xangi workspace create --name Writing --path /absolute/path/to/docs
 xangi workspace set-path WORKSPACE_ID --path /absolute/path/to/new-docs
 xangi agent create --name Writer --workspace-id WORKSPACE_ID --prompt "Cite sources"
+xangi agent update AGENT_ID --name "Reader" --workspace-id WORKSPACE_ID
 xangi agent list
 xangi team create --name Documents --members-json '[{"agentId":"AGENT_ID","role":"Writing"},{"agentId":"xangi:default","role":"Review"}]' --prompt "Check sources"
 xangi team show Documents
 ```
 
-Use the IDs returned by the preceding commands. An optional `--leader-agent-id ID` selects a separate leader; that agent cannot also be a member. `--max-concurrency` (default 16) and `--serialize-workspaces true|false` (default false) match the UI settings. These commands run inside an xangi conversation, through its live tool server. Delegated workers cannot create these settings. If a later creation fails, already saved items remain; reuse their IDs rather than creating duplicates.
+Use the IDs returned by the preceding commands. An optional `--leader-agent-id ID` selects a separate leader; the same Agent may also fill independent member slots. `--max-concurrency` (default 16) and `--serialize-workspaces true|false` (default false) match the UI settings. These commands run inside an xangi conversation, through its live tool server. Delegated workers cannot create these settings. If a later creation fails, already saved items remain; reuse their IDs rather than creating duplicates.
+
+`agent update AGENT_ID --name NAME --workspace-id WORKSPACE_ID` changes only the supplied name and/or workspace assignment; either option can be used alone. It preserves the ID, instructions, AI settings and ID references from Teams and extensions. Use `default` or `xangi:default` for the default agent. Delegated workers cannot update settings. Choose an existing registered ID from `workspace list`. New sessions and runs use the updated workspace; saved sessions retain their workspace snapshots. No files are moved.
 
 `workspace set-path` changes a non-default workspace path while preserving its ID, Agent references and channel bindings. New sessions use the new path; saved sessions keep their original path, so start a new session to work in the new location. The target must already exist and pass the registration path checks. Files and Git worktrees are not moved or repaired. Configure the default workspace with `WORKSPACE_PATH`.
 
-Workspace creation registers an existing accessible directory outside the xangi state directory. It does not create, move or delete folders. In Settings, all three lists use “＋ 作成”, explicit edit actions and “キャンセル → 作成/保存” form actions. Workspace editing changes only its display name and preserves IDs, paths and bindings. “登録解除” removes only the registration, leaving files intact; default and in-use registrations remain protected. Agent work-channel changes are still saved immediately, separately from the form.
+Workspace creation registers an existing accessible directory outside the xangi state directory. It does not create, move or delete folders. In Settings, all three lists use “＋ 作成”, explicit edit actions and “キャンセル → 作成/保存” form actions. Workspace editing changes only its display name and preserves IDs, paths and bindings. “登録解除” removes only the registration, leaving files intact; default and in-use registrations remain protected. If workspace unregistration or team deletion fails, the confirmation dialog displays the reason and allows cancellation or retry, just as agent deletion does. Agent work-channel changes are still saved immediately, separately from the form.
 
 ### Agent delegation
 
@@ -2102,9 +2251,9 @@ xangi agent create --name Developer --workspace /absolute/path/to/worktree --rol
 
 `run` returns a run ID after acceptance. `wait` waits up to 25 seconds: repeat with the same ID until `succeeded` or `failed`; do not resubmit a running task. `status --id RUN_ID` reads immediately. Children receive project instructions, their agent instructions and the task, not the parent's full conversation. Results return to the requesting parent through these commands. Without a Team grant, children may only consult default, with no further delegation; a default of 16 active requests per parent, configurable from 1 to 64 with `AGENT_MAX_CONCURRENT_REQUESTS`.
 
-Project forms contain a name, shared instructions, a default Agent or Team, and an optional connected channel. Agent forms contain a name, workspace, basic instructions and AI settings.
+Project forms contain a name, shared instructions, and a default Agent or Team. Agent forms contain a name, workspace, basic instructions and AI settings.
 
-A project groups instructions, conversations and artifacts. Avatar owns appearance and voice and uses agent-only conversations. Sessions retain their selected agent, and delegated work runs in the selected agent’s own workspace. Only runs without an agent accept a caller-selected workspace.
+A project groups instructions, conversations and artifacts. Avatar owns appearance and voice and uses agent-only conversations. Sessions retain their selected agent, and delegated work runs in the selected agent’s own workspace. Runs without an agent and self runs with --workspace-id accept a caller-selected workspace.
 
 ### Asking the default agent
 
@@ -2112,7 +2261,11 @@ Settings → Agents lists the default agent with a default badge. Its editor con
 
 `xangi agent list` includes the reserved `xangi:default` target. Use `xangi agent run default --task "question and necessary background"` (or `run xangi:default`) to ask it. It uses the instance's default workspace and AI settings in a new conversation, not the caller's settings or an existing parent's conversation history. Results return through the existing completion delivery and `status` / `wait` commands. Answers are information, not user authorization.
 
-A delegated worker may consult default and retrieve its own answer. It must use `wait` to receive and incorporate the answer before completing its own task. The default consultation cannot delegate further; other nested delegation requires an explicit Team grant. Duplicate requests and the existing concurrency limit also apply. `inter_chat_ask` remains for other xangi instances and requires no changes for this feature.
+A delegated worker may consult default and retrieve its own answer. It must use `wait` to receive and incorporate the answer before completing its own task. The default consultation cannot delegate further; other nested delegation requires an explicit Team grant. Different jobs may use the same Agent concurrently; the concurrency cap includes pending admissions. `inter_chat_ask` remains for other xangi instances and requires no changes for this feature.
+
+Use `agent run self --task TEXT` to start a new session using the parent Agent instructions, effective AI settings and saved workspace. Different jobs may run the same Agent concurrently. The default `--context fresh` passes only instructions and the task. Explicit `--context history` copies at most 200 recent xangi user/assistant entries through the last completed answer; omissions of older messages are labeled and copies over 48000 characters are rejected. It excludes the unfinished turn and provider tool/reasoning state, is not a native fork, and does not synchronize subsequent parent changes. `default` retains its instance-default behavior. Use registered isolated worktrees via self's `--workspace-id ID` for concurrent file editing.
+
+Use a distinct `--request-id KEY` per intended job. Retrying the exact request with the same key returns the existing run (in-progress admission asks for a retry with the same key); changed content or options are rejected. Without a key each call creates a new job.
 
 ### Agent execution settings
 
@@ -2123,7 +2276,11 @@ The local-llm backend exposes Agent (tools enabled)/Chat (conversation only) and
 
 ### Extension favorites
 
-Use “☆ お気に入り” on installed extensions with a UI to add shortcuts to the left navigation rail. On mobile, open them from the More menu. The Favorites section at the top of Extensions provides up/down buttons and removal. Use “編集” to rename a favorite (up to 80 characters); save an empty name to restore the default. Default labels omit the leading `xangi-`, and extensions have distinct vector icons. Rail labels wrap to two lines and expand on hover or keyboard focus; the mobile More menu wraps the full name. Settings are saved on the xangi host and shared by devices connected to it; reopening or focusing the page refreshes them. Unavailable or removed extensions link to the catalog so their status can be checked.
+Previously loaded favorites appear immediately in the same tab while their registration data refreshes in the background. If browser storage is unavailable, navigation loads from the API. Embedded extensions hide the duplicate xangi Home link; standalone extension pages retain it.
+
+Extensions open inside the app while keeping the navigation rail available. The favorites rail scrolls with a wheel, touch, or keyboard without a visible scrollbar. Favorites load from installed metadata without waiting for every extension status check; use the catalog to check stopped extensions.
+
+Use “☆ お気に入り” on installed extensions with a UI to save favorites. Open an extension by selecting its name in the Favorites list. Turn “サイドバー表示” OFF to keep a favorite in that list while hiding it from the left rail and mobile More menu. Existing and new favorites default to ON. On mobile, open them from the More menu. The Favorites section at the top of Extensions provides up/down buttons and removal. Use “編集” to rename a favorite (up to 80 characters); save an empty name to restore the default. Default labels omit the leading `xangi-`, and extensions have distinct vector icons. Rail labels wrap to two lines and expand on hover or keyboard focus; the mobile More menu wraps the full name. Settings are saved on the xangi host and shared by devices connected to it; reopening or focusing the page refreshes them. Removed extensions or entries without a valid UI registration link to the catalog so their status can be checked.
 
 <a id="agent-command-guidance"></a>
 
@@ -2184,11 +2341,13 @@ Discovery lists tools-capable models from the public API; listing does not guara
 
 ### Teams (member groups)
 
+One Agent may occupy multiple independent member slots. Use the `memberId` returned by `team show` in `--assignments-json '[{"memberId":"SLOT_ID","task":"independent work"}]'`. Legacy `agentId` assignments remain valid only when that Agent has one slot. Omitted slot IDs are generated when saving; existing unique Agent IDs remain valid slot IDs.
+
 Create Teams with members and shared instructions in Settings or in conversation. The calling conversation leads unless an optional leader Agent is selected. Subleaders and reporting lines are not configurable.
 
 Agents have basic instructions describing expertise and standing behavior. Legacy Agent role text migrates into these instructions; identical copied Team assignments are cleared while distinct assignments are preserved. The optional Team-specific assignment is separate and is not copied from the Agent. Leave it blank for the caller to decide the current work.
 
-Teams are selected with `team run`, not assigned to channels. Discord `/team list` and `/team show id:` inspect registered Teams. Each Agent may be assigned to zero or one channel across Discord and Slack. Clear the existing assignment before moving it; busy assignments cannot change.
+Teams are selected with `team run`, not assigned to channels. Inspect registered Teams in Web settings or with `xangi team list/show`. Each Agent may be assigned to zero or one channel across Discord and Slack. Clear the existing assignment before moving it; busy assignments cannot change.
 
 The Agent list and editor show the current work channel. The editor can assign or clear a Discord/Slack channel. Clear the current binding before choosing another channel. These actions save immediately and separately from the Agent form. Busy operations are rejected without losing the binding. Duplicate assignment errors identify the current platform and channel ID (a channel reference on Discord). Unknown channel names fall back to IDs.
 
@@ -2223,6 +2382,8 @@ AI title generation runs alongside the conversation with a 60-second deadline th
 
 ### Child agent status checks and result delivery
 
+Monitor integrates direct child requests and Team execution into the existing Working/Completed session cards. Children follow their own conversation lifecycle and use the same close/reopen actions and completed-history time filters. Cards show Team names, parent navigation and delivery status. Parent cards show counts by child state with a collapsed child list; assignment summaries appear only in the selected child details. A child can open its parent even when the parent is outside the visible range. Child success does not mean the parent has finished integration; review results before closing child sessions.
+
 Agent and Team work requested by a scheduled Discord or Slack turn returns to that schedule conversation. It does not mix results into or switch the active interactive conversation at the same destination. Explicitly closing or archiving the schedule history disables automatic continuation. Work requested by a Web schedule returns to the Web conversation created for that schedule.
 
 On Discord, Slack, Web, LINE, and Telegram, child completion resumes result review and the response in the requesting parent session, separately from scheduled execution. Closing, deleting, or switching away from the parent prevents automatic resumption; the result and resumption failure are reported after the retry limit. Older runs without a parent session identity follow the same fallback. When the delivery transport is definitely unavailable, only the saved result is retried, without rerunning the AI. Uncertain delivery is not resent automatically to avoid duplicate posts.
@@ -2249,7 +2410,7 @@ Discord continues to honor thread mode while secret. Threads automatically creat
 
 The Discord slash command requires `mode`, like `/threadmode`. Select `on` (start), `off` (end), or `status` (show current state).
 
-Use `/secret on`, `/secret status`, and `/secret off` in the same Discord, Telegram or LINE conversation. Wait for confirmation before sending private content; never combine the control command and private text. Explicit conversation resets such as `/new` end the mode. Web has a **シークレット** (Secret) button and the same text shortcuts. Complete or delete the conversation to discard it; merely closing a browser tab/pane does not end the server session.
+Use `/secret on`, `/secret status`, and `/secret off` in the same Telegram or LINE conversation. Discord registration and the Web command palette also include `/secret on|off|status`. Wait for confirmation before sending private content; never combine the control command and private text. Explicit conversation resets such as `/new` end the mode. Web has a **シークレット** (Secret) button; `/secret on|off|status` is also available in the palette. Complete or delete the conversation to discard it; merely closing a browser tab/pane does not end the server session.
 
 On Discord, Slack, Telegram and LINE, ending secret mode does not create an empty normal session. A normal session is created when the next ordinary message arrives.
 
@@ -2272,13 +2433,13 @@ References: [Codex CLI](https://developers.openai.com/codex/cli/reference), [Cla
 
 Backend-specific suppression: Copilot uses `--log-level none`, `--no-remote`, and `--no-remote-export`; Antigravity sends `--log-file` to the OS null device; OpenCode sets process-local inline configuration `share: disabled`. These do not disable their session databases or all artifacts. Cursor/Grok have no per-conversation non-persistence switch in the CLI help and official references checked on 2026-10-09; account privacy/ZDR settings remain user-managed. Local LLM server logging remains server-managed. OpenRouter secret requests force `provider.data_collection: deny` and `provider.zdr: true`, even when ordinary settings relax them; unavailable routes fail instead of falling back to retention-enabled routes.
 
-Slack `/secret on` creates a dedicated thread. Reply inside that thread only; channel-level messages are not private. `/secret off/status` refers to the thread started by the same user in that channel. Register `/secret` in the Slack App configuration. Discord registers `/secret` with on/off/status choices; Web includes it in the command palette; Telegram/LINE accept it as a text command.
+Slack `/secret on` creates a dedicated thread. Reply inside that thread only; channel-level messages are not private. `/secret off/status` refers to the thread started by the same user in that channel. Register `/secret` in the Slack App configuration. Discord and Web also register `/secret`; Telegram/LINE text commands and existing Slack registrations remain available.
 
 ### Slack ordinary messages and Japanese requests
 
 A normal message such as `@xangi /secret on` works without Slack slash-command registration. Use an actual bot mention. Continue at the destination of the bot's confirmation: inside its reply thread when thread replies are enabled, otherwise in the channel conversation. This also works when sent inside an existing thread.
 
-Only explicitly handled commands support this path: `/secret on|off|status`, `/new` (also `!new` / `new`), `/stop` (also `!stop` / `stop`), and `!delete [ts]` (bare `delete` without arguments also works). `/delete`, `/models`, `/settings`, `/backend`, `/agent`, `/skill`, and `/restart` require registered Slack slash commands. Mention-prefixed forms of these are ordinary AI input, not the dedicated command. Authorization and bot-response rules still apply.
+Only explicitly handled commands support this path: `/secret on|off|status`, `/new` (also `!new` / `new`), `/stop` (also `!stop` / `stop`), and `!delete [ts]` (bare `delete` without arguments also works). `/settings`, `/backend`, `/agent`, `/workspace`, `/skill`, `/schedule`, `/help`, `/autoreply`, and `/threadmode` require matching Slack App registrations. The retired `/delete`, `/models`, and `/restart` are no longer handled. Mention-prefixed forms of these are ordinary AI input, not the dedicated command. Authorization and bot-response rules still apply.
 
 Standalone Japanese requests also control secret mode: `シークレットにして` or `シークレットモードを開始してください` starts it; `シークレットを終了して` or `シークレットモードを解除してください` ends it; `今シークレット？` or `シークレットの状態を教えて` checks it. Mention the bot on Slack. The same parser applies to Discord, Telegram, LINE, Web, Web chat API and Even Terminal. xangi executes these deterministically without an AI decision. Quoted examples, negations, explanations and requests mixed with other content do not switch the mode. Wait for confirmation before sending content separately; the initial control request may be recorded before the mode starts. Arbitrary paraphrases are not supported.
 
@@ -2286,14 +2447,14 @@ Default and named agents share the model and advanced-settings form and save the
 
 <a id="agent-self-delegation"></a>
 
-Ordinary conversations may request their own agent in a new independent session without inheriting conversation history. An agent started by a self-request cannot delegate further, including consultations with default, except for explicitly granted one-level Team requests. This restriction is persisted with the run and survives restarts.
+Ordinary conversations may request their own agent in new independent sessions with `run self`; context is fresh unless `--context history` explicitly copies completed xangi conversation messages. An agent started by a self-request cannot delegate further, including consultations with default, except for explicitly granted one-level Team requests. This restriction is persisted with the run and survives restarts.
 
 Shell commands in local-llm and OpenRouter automatically pass the current conversation ID, platform, and agent workspace to the xangi CLI. No manual conversation ID is needed for `xangi agent run`.
 
 
 ### Optional Team leader in Settings
 
-In Settings → Teams → Create/Edit, select a registered Agent in the optional Leader field and save. The default is no designated leader: the caller plans and integrates the work. Leaders and members must be different Agents. Clear the selection and save to restore caller-led behavior for subsequent requests; existing Teams remain unchanged.
+In Settings → Teams → Create/Edit, select a registered Agent in the optional Leader field and save. The default is no designated leader: the caller plans and integrates the work. Leaders and members may reuse the same Agent configuration in separate sessions. Clear the selection and save to restore caller-led behavior for subsequent requests; existing Teams remain unchanged.
 
 For a Team with a configured leader, call `xangi team run TEAM_ID --task TEXT` without member assignments or an explicit grant. The leader uses its own AI settings, instructions and workspace. It may dispatch only that Team's members using `team run --assignments-json`, collect their results, request revisions and integrate the final answer. Caller-led Teams still require complete assignments.
 
@@ -2305,7 +2466,7 @@ Delegated leaders may list only the members needed for each round in `--assignme
 
 Dispatch a registered leader with `xangi agent run LEADER_ID --task TEXT --allow-teams-json '["TEAM_ID"]'`. The grant belongs to that request only. The leader reads `team show`, submits independent assignments with `team run --assignments-json`, and repeatedly uses `team wait` with the same run ID to collect and integrate results. Only one nested Team may run at a time; subsequent work/review/revision batches are allowed within the cumulative limit. If the leader returns while its Team is unfinished, execution waits and resumes the leader with the results. Nested completion does not trigger another leader turn.
 
-Unlisted Teams, parent/leader membership cycles, and further delegation by members (including default consultations) are rejected. Membership cycles are checked again at dispatch. Stop, failure and expiry cancel descendants and prevent queued members from starting. Closed grants cannot be reused; submit a new leader request instead.
+Unlisted Teams and further delegation by members (including default consultations) are rejected. Reusing parent/leader Agent settings starts separate sessions and grants no further delegation. Stop, failure and expiry cancel descendants and prevent queued members from starting. Closed grants cannot be reused; submit a new leader request instead.
 
 The originating conversation's `AGENT_MAX_CONCURRENT_REQUESTS` slots are shared by leaders and nested members; Team aggregation does not consume another slot. At least two slots are required. `--delegation-max-members` caps cumulative member launches, including failed batches (default 64, range 1–256). `--delegation-timeout-ms` sets one absolute deadline from acceptance (default `TIMEOUT_MS` or 3600000 ms, range 1000–36000000). Descendants and later rounds do not reset it. Monetary limits and midstream token-budget enforcement are not supported. These controls apply to xangi requests, not arbitrary shell subprocesses.
 
@@ -2330,7 +2491,7 @@ Managed macOS installations store advanced settings in `~/Library/Application Su
 
 When `runtime.env` has no `WEB_CHAT_PORT`, install/update or service startup persists a valid inherited `WEB_CHAT_PORT` there so subsequent service restarts use the same port. Existing saved values are never replaced. Release-local `.env` and LaunchAgent files themselves are not imported; put advanced settings in `runtime.env`.
 
-`doctor` reports the health URL and settings file. For checkouts it reads the same target checkout `.env` as `service start/restart`, using dotenv syntax and falling back to port 18888. The caller's `XANGI_ENV_PATH` and `WEB_CHAT_PORT` do not select the diagnostic endpoint. Managed install/update re-reads settings after service startup, including ports saved during startup.
+`doctor` reports the health URL and settings file. For checkouts it reads the same target checkout `.env` as `service start/restart`, using dotenv syntax and falling back to port 18888. The caller's `XANGI_ENV_PATH` and `WEB_CHAT_PORT` do not select the diagnostic endpoint. Managed install re-reads settings after service startup, including ports saved during startup. Update does not start services or check app health.
 
 Setup-owned values in `xangi.json` (backend, configured model, workspace, Web Chat enablement/access) and the managed state path override `runtime.env`. Other advanced settings come from `runtime.env`. Connection credentials remain in `config/secrets.json`; channel settings remain in `state/settings.json`. Stored secrets fill only environment variables that do not already have a value.
 
@@ -2360,7 +2521,12 @@ Codex questions are enabled by default in ordinary Web, Discord and Slack conver
 
 Web shows a dedicated form supporting choices, free text, and cancellation. Pending questions survive a browser reload, but not a server restart. Discord shows each question and an answer button; enter choice numbers or free text in the modal (comma-separated numbers for multiple selection). Slack opens a form for the whole batch with the same input format; closing it cancels the question. After submission, the message retains the questions and answers. Unanswered requests are marked as cancelled or expired. Discord and Slack only accept answers from the user who started the turn. Web uses the existing Web access boundary.
 
-Questions expire after ten minutes, or earlier if the existing runner timeout expires. No answer is preselected. Answers are consumed once, scoped to a conversation and actor, and rejected after cancellation/completion. Question state is in memory only.
+The question deadline is configurable with `AGENT_USER_INPUT_TIMEOUT_MS` (milliseconds, default `600000`, range `1000`–`86400000`; invalid values use the default). For example, `120000` waits two minutes. Restart after changing configuration. The existing execution timeout still applies. By default, when a question expires, the agent receives an explicit system notice that the user is currently unable to respond and continues already authorized work with stated assumptions. Silence is never a selected option, consent, or authorization; only actions requiring explicit approval stay pending. Explicit question cancellation and Stop still cancel execution.
+
+Web Settings → startup settings → question waiting exposes the deadline, timeout action, and a free-text automatic reply. Save and restart to apply. `AGENT_USER_INPUT_TIMEOUT_ACTION=reply` (default) passes the message to AI and continues; `stop` stops without sending a reply. `AGENT_USER_INPUT_TIMEOUT_MESSAGE` accepts up to 4000 characters, including newlines through the Web textarea. Empty values retain the built-in user-unavailable message. A one-line message can also be set directly in the environment. Web persistence uses an internal tagged `json:` encoding to preserve newlines and quotes. Custom messages are labeled as automatic system notices, never as actual user answers or authorization. Each pending question captures its deadline, action and message when it opens.
+
+
+Questions expire at the configured deadline, or earlier if the existing runner timeout expires. No answer is preselected. Answers are consumed once, scoped to a conversation and actor, and rejected after cancellation/completion. Question state is in memory only.
 
 Async Codex questions (`request_user_input_async`) also open the answer form. Answers steer the active turn or start a continuation in the same thread if the provider turn has already ended. The form stays open until answered, cancelled or expired.
 

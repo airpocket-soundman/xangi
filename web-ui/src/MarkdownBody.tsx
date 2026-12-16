@@ -1,10 +1,13 @@
 import { Children, isValidElement, memo, ReactNode, useState } from 'react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
+import { useMarkdownPreferences } from './MarkdownPreferences';
 import { copyText } from './MessageContent';
 import { workspaceTargetFromHref, workspaceViewerUrl } from './workspace-navigation';
 
 const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS_WITH_BREAKS = [remarkGfm, remarkBreaks];
 
 function markdownUrlTransform(value: string): string {
   return workspaceTargetFromHref(value) ? value : defaultUrlTransform(value);
@@ -41,21 +44,30 @@ function Pre({ children }: { children?: ReactNode }) {
   );
 }
 
-const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }) {
+const MarkdownBody = memo(function MarkdownBody({
+  content,
+  sourcePath,
+  workspaceId,
+}: {
+  content: string;
+  sourcePath?: string;
+  workspaceId?: string;
+}) {
+  const { lineBreaks } = useMarkdownPreferences();
   return (
     <Markdown
       skipHtml
-      remarkPlugins={REMARK_PLUGINS}
+      remarkPlugins={lineBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS}
       urlTransform={markdownUrlTransform}
       components={{
         a({ href, children, title, className }) {
           // Message links must not replace the chat document. This also keeps local
           // file-style links from stranding the user on the server's 404 response.
           const separateContext = Boolean(href && !href.startsWith('#'));
-          const workspaceTarget = href ? workspaceTargetFromHref(href) : undefined;
+          const workspaceTarget = href ? workspaceTargetFromHref(href, sourcePath) : undefined;
           return (
             <a
-              href={workspaceTarget ? workspaceViewerUrl(workspaceTarget) : href}
+              href={workspaceTarget ? workspaceViewerUrl(workspaceTarget, workspaceId) : href}
               title={title}
               className={className}
               target={separateContext ? '_blank' : undefined}
@@ -72,6 +84,22 @@ const MarkdownBody = memo(function MarkdownBody({ content }: { content: string }
           return <Pre>{children}</Pre>;
         },
       }}
+    >
+      {content}
+    </Markdown>
+  );
+});
+
+export const AttachmentMarkdown = memo(function AttachmentMarkdown({
+  content,
+}: {
+  content: string;
+}) {
+  return (
+    <Markdown
+      remarkPlugins={REMARK_PLUGINS}
+      skipHtml
+      components={{ img: ({ alt }) => <span>{alt || '画像'}</span> }}
     >
       {content}
     </Markdown>

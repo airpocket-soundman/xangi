@@ -12,6 +12,7 @@ import { homedir, platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { formatWorkerConnectionStatus } from './diagnostics.js';
 
 interface PairingPayload {
   version: 1;
@@ -190,9 +191,9 @@ function launchctlDomain(): string {
   return `gui/${process.getuid()}`;
 }
 
-export function cliInvocation(): { command: string; args: string[] } {
+export function cliInvocation(allowOverride = true): { command: string; args: string[] } {
   const override = process.env.XANGI_WORKER_CLI;
-  if (override) return { command: resolve(override), args: [] };
+  if (allowOverride && override) return { command: resolve(override), args: [] };
   if (!process.argv[1]) throw new Error('cannot resolve the xangi CLI executable');
   const entry = resolve(process.argv[1]);
   const args = entry.endsWith('.ts')
@@ -300,7 +301,7 @@ export function manageMacWorker(
   if (action === 'status') {
     const result = spawnSync('launchctl', ['print', service], { encoding: 'utf8' });
     return result.status === 0 && workerProcessIsRunning(result.stdout)
-      ? `Remote worker is running (${layout.configPath})`
+      ? `Remote worker is running (${layout.configPath})${formatWorkerConnectionStatus(join(layout.root, 'worker-status.json'), Number(/^\s*pid = ([1-9]\d*)\s*$/m.exec(result.stdout)?.[1]))}`
       : result.status === 0
         ? `Remote worker is registered but not running (see ${layout.stderrPath})`
         : 'Remote worker is stopped';
@@ -393,4 +394,19 @@ export function completeMacWorkerRestart(handoffLabel: string, requesterPid?: nu
 
 export function readInstalledWorkerConfig(): string {
   return readFileSync(workerInstallLayout().configPath, 'utf8');
+}
+
+/** Only call from a supervisor job outside the worker/app process tree. */
+export function restartMacWorkerNow(invocation = cliInvocation()): string {
+  const layout = workerInstallLayout();
+  if (!existsSync(layout.configPath)) throw new Error('worker is not installed');
+  mkdirSync(dirname(layout.plistPath), { recursive: true });
+  writeFileSync(
+    layout.plistPath,
+    renderWorkerLaunchAgent(layout, invocation.command, invocation.args),
+    { mode: 0o644 }
+  );
+  const domain = launchctlDomain();
+  replaceLaunchctlService(domain, `${domain}/${layout.label}`, layout.plistPath);
+  return 'Remote worker launchd registration replaced';
 }

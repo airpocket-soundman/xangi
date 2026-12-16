@@ -1,4 +1,5 @@
 import { getActiveSessionId, getSessionEntry } from './sessions.js';
+import { secretFilterFromEnv } from './secret-filter.js';
 import {
   executeProjectAgentCommand,
   executeTeamCommand,
@@ -42,11 +43,13 @@ import type { Scheduler } from './scheduler.js';
 import { listExtensions, runExtensionAction, type ExtensionAction } from './extensions.js';
 import { executeExtensionRequest } from './extension-request.js';
 import { approveTerminalPackages } from './terminal-package-approval.js';
+import { executeExtensionRegistryCommand } from './extension-registry-command.js';
 import { updateExtension } from './extension-update.js';
 import { finalizeDevelopmentExtensionUninstall } from './extension-catalog.js';
 import { executeProgressCardCommand } from './progress-card-command.js';
 import { RemoteWorkerGateway, executeRemoteWorkerCommand } from './remote-worker/gateway.js';
 import { interChatToolCmd } from './cli/inter-chat-cmd.js';
+import { isInstanceTool, type InstanceToolHandler } from './agent-connection-instance-tools.js';
 
 let server: Server | null = null;
 let eventTrigger: EventTrigger | null = null;
@@ -129,6 +132,7 @@ async function executeCommand(
           backend: flags.backend,
           model: flags.use,
           effort: flags.effort,
+          platform: context?.platform,
           channelId:
             flags.channel ??
             (context?.channelId
@@ -191,6 +195,8 @@ async function executeCommand(
     return await interChatToolCmd(command, flags);
   } else if (command === 'remote_worker') {
     return executeRemoteWorkerCommand(remoteWorkerGateway, flags);
+  } else if (command === 'extension_registry') {
+    return executeExtensionRegistryCommand(flags);
   } else if (command === 'extension_runtime') {
     if (!runtimeConfig) {
       throw new ValidationError('extension_runtime is not available on this instance');
@@ -367,6 +373,20 @@ export function acceptsLocalToolRequest(req: import('node:http').IncomingMessage
   );
 }
 
+export const executeParentInstanceTool: InstanceToolHandler = async (command, flags) => {
+  if (!isInstanceTool(command)) throw new ValidationError('Unknown instance command');
+  return withPrivateDiagnostics(true, async () => {
+    const filter = secretFilterFromEnv();
+    try {
+      return filter.redactForAI(await executeCommand(command, flags));
+    } catch (error) {
+      if (!(error instanceof Error)) throw new Error('Instance tool failed');
+      const message = filter.redact(error.message);
+      throw error instanceof ValidationError ? new ValidationError(message) : new Error(message);
+    }
+  });
+};
+
 export function startToolServer(options?: {
   eventTrigger?: EventTrigger | null;
   backendResolver?: BackendResolver | null;
@@ -377,6 +397,7 @@ export function startToolServer(options?: {
   webStatusCommand?: typeof webStatusCmd;
   extensionUpdateCommand?: typeof updateExtension;
   extensionUninstallCommand?: typeof finalizeDevelopmentExtensionUninstall;
+  parentInstanceTool?: InstanceToolHandler;
 }): Promise<void> {
   eventTrigger = options?.eventTrigger ?? null;
   backendResolver = options?.backendResolver ?? null;
@@ -488,15 +509,22 @@ export function startToolServer(options?: {
         secret = Boolean(
           context?.channelId && isSecretSession(getActiveSessionId(context.channelId))
         );
-        if (!secret) console.log(`[tool-server] ${command} ${JSON.stringify(flags || {})}`);
+        if (!secret)
+          console.log(
+            `[tool-server] ${secretFilterFromEnv().redact(command)} ${JSON.stringify(secretFilterFromEnv().redactValue(flags || {}))}`
+          );
         const result = await withPrivateDiagnostics(secret, () =>
-          executeCommand(command, flags || {}, context)
+          options?.parentInstanceTool && isInstanceTool(command)
+            ? options.parentInstanceTool(command, flags || {})
+            : executeCommand(command, flags || {}, context)
         );
 
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, result }));
+        res.end(JSON.stringify({ ok: true, result: secretFilterFromEnv().redactForAI(result) }));
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = secretFilterFromEnv().redact(
+          err instanceof Error ? err.message : String(err)
+        );
         // ValidationError はクライアント入力の問題なので 400、それ以外は 500。
         // name ベースで判定する（vitest 等で module が二重ロードされても安全）
         const isValidation =

@@ -6,6 +6,7 @@ xangiの詳細な使い方ガイドです。
 
 ## 目次
 
+- [AIサービスの利用規約](#aiサービスの利用規約)
 - [基本操作](#基本操作)
 - [プラットフォーム別のメッセージ処理](#プラットフォーム別のメッセージ処理)
 - [チャンネルトピック注入](#チャンネルトピック注入)
@@ -29,6 +30,17 @@ xangiの詳細な使い方ガイドです。
 - [セッションの保持期間](#セッションの保持期間)
 - [オプション](#オプション)
 - [トラブルシューティング](#トラブルシューティング)
+
+## AIサービスの利用規約
+
+AIサービスの利用条件は、提供会社・サービス・契約プラン・認証方式（サブスクリプションのログインやAPIキーなど）によって異なります。xangiから利用する前に、外部ツールとの連携や自動実行を含め、ご自身の使い方が最新の利用規約・公式案内に沿っていることを確認してください。規約や案内は変更されるため、導入後も必要に応じて確認してください。
+
+参考となる公式ページの例です。利用するサービスに適用される規約・ポリシーを確認してください。
+
+- [Anthropic: Legal center](https://www.anthropic.com/legal)
+- [OpenAI: Terms & policies](https://openai.com/policies/)
+- Google Antigravity: [利用規約](https://antigravity.google/terms) / [FAQ](https://antigravity.google/docs/faq)
+- [Google: Gemini API追加利用規約](https://ai.google.dev/gemini-api/terms)
 
 ## 基本操作
 
@@ -60,7 +72,11 @@ Codex CLIは、プロセスの終了コードが0でも、`turn.completed`を受
 
 ### Discord / Slack
 
-処理中に同じ会話へ追加メッセージが届いた場合は、処理中であることを返信して、そのメッセージはキューへ積みません。DiscordのスレッドとSlackのスレッドは、それぞれ独立したSessionとして扱います。
+Discord・Slackで処理中に同じ会話へ追加投稿すると、「完了後に送信」だけが表示されます。投稿した本人が15分以内に「完了後に送信」を押すと、現在の処理が終わった後に、その投稿内容（添付を含む）を自動で処理します。複数件はボタンを押した順に1件ずつ実行し、予約するとボタンが「予約をキャンセル」に切り替わり、待機中は各投稿を個別に取り消せます。開始後の停止は処理メッセージの`Stop`を使ってください。ボタンを押す前に現在の処理が終わっていた場合は、押すと処理を開始します。
+
+予約はメモリ内だけに保持され、再起動で失効します。投稿時点の内容を使うため、編集後の内容を送りたい場合は予約をキャンセルして再投稿してください。処理エラー時の自動再試行はありません。
+
+DiscordのスレッドとSlackのスレッドは、それぞれ独立したSessionとして扱います。
 
 終了後の`New`、スレッド内の`Close`、`History`などの操作は[セッション管理](#セッション管理)を参照してください。
 
@@ -194,7 +210,7 @@ INJECT_TIMESTAMP=false
 
 `DISCORD_SHOW_BUTTONS=false` でボタンを非表示にできます。
 
-返信候補は既定OFFです。ONにすると、Discord / Slackの完了後メッセージには `返信候補` ボタンを1つだけ表示します。押すと候補と数字ボタンが本人だけに表示され、選択すると同じセッションへ送信されます。Web Chatも回答下の `返信候補` から候補を展開して送信できます。Discordの `/replysuggestions mode:on|off|status|default` で全プラットフォームを一括切替できます。OFF時は候補生成指示をAIプロンプトへ追加しないため、追加トークンや生成待ち時間は発生しません。各プラットフォームの `*_REPLY_SUGGESTIONS=true` で起動時にON、`*_REPLY_SUGGESTIONS_COUNT=1..5` で件数を変更できます（既定3件）。
+返信候補は既定OFFです。ONにすると、Discord / Slackの完了後メッセージには `返信候補` ボタンを1つだけ表示します。押すと候補と数字ボタンが本人だけに表示され、選択すると同じセッションへ送信されます。Web Chatも回答下の `返信候補` から候補を展開して送信できます。Discordの `/settings item:replysuggestions value:on|off|status|default` で全プラットフォームを一括切替できます。OFF時は候補生成指示をAIプロンプトへ追加しないため、追加トークンや生成待ち時間は発生しません。各プラットフォームの `*_REPLY_SUGGESTIONS=true` で起動時にON、`*_REPLY_SUGGESTIONS_COUNT=1..5` で件数を変更できます（既定3件）。
 
 ### タイムアウト動的延長
 
@@ -233,11 +249,15 @@ API（プログラマブル操作）:
 
 MonitorはSessionを`作業中`・`完了`の2列に分け、内部のOpen / Closedは表示しません。provider側の文脈を持たないstateless extension backendは実行中だけ表示し、応答完了後はMonitorから消えます。検索結果などの会話ログはChatに残ります。完了は既定で直近24時間を表示します。エラーと中断は独立列にせず、作業中カードの状態ラベルと色付きドットで示します。完了後も履歴画面から元のDiscordで続けるか、履歴を引き継いだ新しいWeb会話へ分岐できます。Discord / Slack由来の会話では、Chatペイン上部のプラットフォーム名から元のチャンネルまたはスレッドをブラウザで開けます。Webへ履歴を引き継いだ後もこのリンクは維持されます。状態未確定の既存Sessionは一旦完了として扱い、次の入力を受けると入力待ちまたは実行中へ戻ります。Discordスレッドでは`Close`がSessionの完了と本人のスレッド退出をまとめて行います。
 
+Chatでも通常の会話を完了した直後に「元に戻す」を表示します。直前の完了操作を取り消し、会話上部から完了して閉じた場合は同じ会話を再表示します。後から完了した会話を開いた場合は、入力欄付近の「作業中に戻す」から同じ会話を復帰できます。「Web会話として分岐」は別のWeb会話を作る操作として引き続き使えます。復帰だけではAIを実行せず、停止した処理や送信待ちも自動再開しません。同じ会話先に別の作業中Sessionがある場合は理由を表示します。スケジュール実行履歴と、完了時に破棄するシークレット会話は復帰の対象外です。
+
 Monitorでは実行中と入力待ちを「作業中」にまとめ、カード内の状態ラベルで区別します。各カードの「✓ 完了」「↩ 作業中へ」で確認ダイアログなしに切り替え、直前の変更は「元に戻す」で取り消せます。PCではカードを列間でドラッグしても切り替えられます。スマホではタップ操作を使えます。実行中のカードは完了にできません。「作業中へ」は同じSessionを開き直すだけで、AIを実行しません。同じ会話先に別の作業中Sessionがある場合は置き換えずエラーを表示します。スケジュール実行履歴は手動切替の対象外です。
 
 <a id="monitor-card-actions"></a>
 
 Monitorの個別の完了・再開操作はカードごとに処理するため、別のカードを続けて操作できます。API成功後すぐ対象カードを更新し、一覧再取得はバックグラウンドでまとめます。処理中の同じカードへの重複操作と、一括完了との同時操作は防止します。
+
+実行中のSessionを `POST /api/sessions/:id/close` の `{ "force": true }` で完了すると、現在のSessionに限り対象contextのcancelをdestroyより先に実行します。旧 `/api/chat` のLocal LLMリクエストも中断し、開始準備中のturnや遅れた完了通知が正常回答・provider IDを保存することを防ぎます。古いSessionの完了は同じcontextの新しいSessionを停止しません。再開はすぐ操作できますが、旧turnの終了処理が済むまで新しい送信は409になります。closeの200応答はSessionの完了を示し、推論サーバー側のGPU解放の確認ではありません。
 
 Monitorの「入力待ちをすべて完了」は、対象IDを `POST /api/sessions/close-waiting` に一括送信し、保存と変更通知を1回にまとめます。実行開始済みのSessionは除外し、変更できなかった件数を画面に表示します。履歴は保持されます。
 
@@ -273,6 +293,8 @@ Content-Type: application/json
 
 定期実行やリマインダーを設定できます。AI に自然言語で頼むと、AI が `xangi tool schedule_add` などを呼び出してスケジュールを登録します。
 スケジュール実行結果には、成功・失敗とも所要時間が表示されます。Discord・Slack・Telegram・LINEでは結果末尾、Webではメッセージヘッダーに表示されます。
+
+Web IFの「予定」では、Discord・Slackの送信先をチャンネル名で選択できます。Discordはサーバー名も表示し、同名のチャンネルは併記したIDで区別できます。「IDを直接指定（スレッドなど）」を選ぶと、一覧にない送信先も入力できます（DiscordはスレッドID、Slackは `チャンネルID:スレッドのts`）。一覧を取得できない場合もID指定で保存できます。既存の予定を編集しても、一覧にない送信先IDは保持されます。
 
 ### 操作方法
 
@@ -433,6 +455,7 @@ xangi doctor
 xangi rescue
 
 # 実行中instanceのWeb UIアクセス先・bind・Chat/Workspace疎通をJSONで表示
+# Discord・Slack専用接続でも親インスタンスを照会し、該当するTailscale ServeのHTTPS URLを含む。
 xangi tool web_status
 
 # 現在のreleaseまたはcheckoutのバージョンを表示
@@ -441,8 +464,8 @@ xangi --version
 # 署名済みreleaseへ安全に更新（installerが保存した公開鍵とmanifest URLを使用）
 xangi update
 
-# 更新後、反映したいタイミングでserviceを明示的に再起動
-xangi service restart
+# 更新せずに稼働中の本体・workerをまとめて再起動
+xangi restart
 
 # managed版を削除（workspace・設定・token・履歴は保持）
 xangi uninstall
@@ -451,6 +474,8 @@ xangi uninstall
 xangi uninstall --purge --yes
 
 ```
+
+GitHub Copilot CLIを選んだ場合、`setup`と`rescue`は`copilot -i "<prompt>"`で初期プロンプトを渡し、対話を継続します。
 
 `xangi setup` は最初にPATH上のCodex、OpenCode、Claude Code、Cursor Agent、Grok CLI、Antigravityをルールベースで検出し、`--version`が成功した候補だけを表示します。候補が複数なら利用するAIを選び、0件なら独立したAIツールセットアップを案内して終了します。Local LLMは通常利用できますが、ファイル操作を伴う初回オンボーディング役には選びません。
 
@@ -472,9 +497,19 @@ AIオンボーディングを置き換えるsetup用browser UIはありません
 
 checkout版の`./bin/xangi update`は、未commit変更、detached HEAD、upstreamなしを先に拒否し、`git pull --ff-only`、`npm ci`、`npm run build`を順に実行します。署名済みmanaged appのupdaterをcheckoutから明示的に呼ぶ場合は`./bin/xangi update --managed`を使います。
 
-managed版の`xangi update`は、更新確認・ダウンロード・検証・展開・切り替えの進捗を標準エラー出力へ表示し、完了結果を標準出力へ表示します。
+managed版の`xangi update`は、署名・hash検証後にcurrentを切り替えて同期的に完了します。本体・workerを自動再起動せず、「反映には`xangi restart`が必要」と案内します。今すぐ再起動する場合はxangiに「再起動して」と依頼する案内も表示します。会話の案内は許可ではなく、その後の明示依頼を受けて対象を再起動します。既に同じ版なら変更なしと表示し、新たな更新があったとは案内しません。checkoutからのmanaged更新でも対象を間違えないよう、反映用のmanaged launcherの絶対pathも表示します。OS job・service/workerの状態確認・稼働中の本体health確認は要求しません。更新で旧processが参照する可能性のある過去版を自動削除しません。service起動・health確認と失敗時のrollbackは`xangi install`の専用activation経路に残します。
 
-`xangi update --help`（短縮形は`-h`）は、checkout版とmanaged版それぞれの更新内容・利用可能なoption・serviceを自動再起動しないことを表示します。更新内容を反映するタイミングで`xangi service restart`を明示的に実行してください。
+`xangi restart`はmanaged版の本体、または呼び出したcheckout自身のPM2 appと、ローカルに導入したworkerを対象にします。未導入・停止中のコンポーネントはskipして停止状態を保ち、他checkoutのapp、他マシン、外部サービスには触れません。managed workerのNode/CLIは`app/current`を使って起動設定を再生成するため、更新前の`versions/<version>`へ固定しません。再ペアリングは不要です。
+
+`restart`は独立helperへ引き継ぎます。Macはlaunchd、Linux/WSL2のmanaged restart・稼働中systemd workerは`systemd-run --user`を使います。Linux checkoutで稼働対象がPM2本体だけの場合は、既存のPM2 daemonへ一意名の一時helperを登録します。systemd user managerは追加必須にしません。全対象が停止中・未導入のrestartはjobを作らずskip完了します。選択したsupervisorと理由を受付に表示し、受付失敗時に別経路へ暗黙fallbackしません。workerの状態を確認できない場合も拒否します。
+
+PM2 helperは本体の子をdetachする方式ではなく、daemonが本体とは別appとして管理します。自動再実行を無効にし、本体の置換は対象名だけに限定します。helperは結果・ログとlock解放を確定してから自分の一意名だけを削除します。cleanupに失敗すると停止済みhelperが一覧に残るため、ログを確認してその名前だけ`pm2 delete`してください。helper実行中の`pm2 save`は避けてください。PM2 daemon全体の停止やOS再起動をまたぐjobの復旧は扱いません。
+
+restart既定の`accepted (not completed)`と終了コード0は受付だけです。表示された`xangi restart status <job-id>`（managed操作は`--managed`付き）を同じ導入先・checkoutのlauncherで実行し、状態と失敗理由を確認します。statusの終了コードは完了0、失敗1、受付中・実行中2です。外部ターミナルからは`xangi restart --wait`または`xangi restart status <job-id> --wait`で最大5分待ち、最終終了コードを受け取れます。待機timeoutは2を返し、helperを取り消しません。自己終了対象の本体・worker配下からは`--wait`を使わず受付を受け取ってください。TTYでは親の所属を確定できないため、自動待機はしません。updateに`--wait`はありません。
+
+restartの`result.json`の`state`（`accepted` / `running` / `completed` / `failed`）・`exitCode`と`output.log`にも最終状態を保存します。supervisor受付失敗は呼出しCLIも非0、受付後の失敗はhelperの結果を失敗にします。再起動後のOS runningとアプリhealth、Gateway再接続は別の判定です。`xangi worker status`とGateway側の`remote_worker --action list`で確認してください。heartbeatがない場合の接続状態はunknownです。
+
+checkout版updateはbuild成功後に反映用の`xangi restart`を案内し、更新されたlauncherを含め再起動処理は呼びません。HEAD未変更でも依存導入・buildを再試行し、「HEAD変更なし・依存とbuildを再生成済み」と表示して、反映が必要な場合だけ手動restartするよう案内します。pull・依存導入・buildの失敗時は成功案内を出しません。checkoutのHEADは自動rollbackせず、その状態から再試行できます。`xangi update --help`（短縮形`-h`）はこれらの動作とoptionを表示します。既存の本体だけの`service restart`、workerだけの`worker restart`も利用できます。
 
 `xangi --version`（`xangi -V`、`xangi version`も可）は、managed版では現在有効な署名済みrelease番号を、checkout版ではGitのtagまたはcommitを表示します。
 
@@ -528,7 +563,7 @@ AIが `xangi tool` CLIツール経由でDiscord / Slack操作を実行します�
 | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `xangi tool discord_history --channel <ID> [--count N] [--offset M]`             | チャンネル履歴取得                                                                                         |
 | `xangi tool discord_message --channel <ID> --message-id <ID>`                    | 特定メッセージの全文取得                                                                                   |
-| `xangi tool discord_send --channel <ID> --message "text"`                        | メッセージ送信                                                                                             |
+| `xangi tool discord_send --channel <ID> --message "text" [--reply-to <message-id>]` | メッセージ送信・返信                                                                                       |
 | `xangi tool discord_channels --guild <ID>`                                       | チャンネル一覧                                                                                             |
 | `xangi tool discord_search --channel <ID> --keyword "text"`                      | メッセージ検索                                                                                             |
 | `xangi tool discord_edit --channel <ID> --message-id <ID> --content "text"`      | メッセージ編集                                                                                             |
@@ -539,11 +574,11 @@ AIが `xangi tool` CLIツール経由でDiscord / Slack操作を実行します�
 | `xangi tool web_history [--session <id>] [--count N]`                            | Web Chat 現ペイン履歴取得（`XANGI_CHANNEL_ID=web-chat:<id>` 自動解決）                                     |
 | `xangi tool web_status`                                                          | 実行中instanceのWeb UIアクセス先・bind・port・Chat/Workspace HTTP状態をJSONで取得                          |
 | `xangi tool slack_history [--channel <id>] [--count N]`                          | Slack 現チャンネル履歴取得（`XANGI_CHANNEL_ID=<channel>` 自動解決）                                        |
-| `xangi tool slack_send --channel <id> --message "text" [--thread-ts <ts>]`       | Slackメッセージ送信                                                                                        |
+| `xangi tool slack_send --channel <id> [--as bot\|user] --message "text" [--thread-ts <ts>]`       | Slackメッセージ送信                                                                                        |
 | `xangi tool slack_channels [--types public_channel,private_channel] [--limit N]` | Slackチャンネル一覧                                                                                        |
 | `xangi tool slack_search --channel <id> --keyword "text" [--count N]`            | Slackメッセージ検索                                                                                        |
-| `xangi tool slack_edit --channel <id> --message-ts <ts> --content "text"`        | Slackメッセージ編集                                                                                        |
-| `xangi tool slack_delete --channel <id> --message-ts <ts>`                       | Slackメッセージ削除                                                                                        |
+| `xangi tool slack_edit --channel <id> [--as bot\|user] --message-ts <ts> --content "text"`        | Slackメッセージ編集                                                                                        |
+| `xangi tool slack_delete --channel <id> [--as bot\|user] --message-ts <ts>`                       | Slackメッセージ削除                                                                                        |
 
 Slack では `SLACK_REACTION_DELETE_ENABLED=true`（デフォルト）かつ Slack App が `reaction_added` event / `reactions:read` scope を持つ場合、許可ユーザーが bot 投稿に `:wastebasket:` または `:x:` リアクションを付けると、その投稿を削除できます。対象リアクションは `SLACK_DELETE_REACTIONS=wastebasket,x` で変更できます。
 
@@ -559,6 +594,9 @@ xangi tool discord_message --channel 1234567890 --message-id 111222333  # 履歴
 # 別チャンネルにメッセージ送信
 xangi tool discord_send --channel 1234567890 --message "作業完了しました！"
 
+# 既存の投稿に返信（--channel は元投稿のチャンネルまたはスレッドのID）
+xangi tool discord_send --channel 123456789012345678 --message "ありがとうございます！" --reply-to 234567890123456789
+
 # チャンネル一覧
 xangi tool discord_channels --guild 9876543210
 
@@ -572,7 +610,9 @@ xangi tool slack_channels --types public_channel,private_channel --limit 100
 xangi tool slack_search --channel C01234567 --keyword "PR" --count 15
 ```
 
-`--channel` を省略した場合、xangi上で実行中なら現在のチャンネルIDが使われます。CLI単体実行では `--channel` が必要です。
+`discord_send` では `--channel` が必須です。返信には Bot のメッセージ履歴の閲覧権限と、送信先に応じたメッセージ送信権限が必要です。返信先が見つからない場合はエラーになります。長文を分割するときは先頭のメッセージが返信になります。
+
+履歴取得など `--channel` を省略できる操作では、xangi上で実行中なら現在のチャンネルIDが使われます。CLI単体実行では `--channel` が必要です。
 
 ```bash
 # メッセージ編集・削除
@@ -585,6 +625,8 @@ xangi tool discord_thread_leave --user 111222333 --channel 1234567890
 xangi tool slack_edit --channel C01234567 --message-ts 1719876543.000100 --content "修正後の内容"
 xangi tool slack_delete --channel C01234567 --message-ts 1719876543.000100
 ```
+
+本人から依頼された投稿だけ `--as user` を指定します。事前のユーザーOAuth設定と制約は[Slackセットアップ](slack-setup.md#本人名義の投稿任意)を参照してください。
 
 ### Tool Server
 
@@ -697,21 +739,38 @@ docker build -t myapp . && \
 | `discordAutoReplyChannels`        | チャンネルごとのメンションなし応答設定（`true` / `false`）         | なし       |
 | `slackAutoReplyChannels`          | Slackチャンネルごとのメンションなし応答設定（`true` / `false`）    | なし       |
 | `discordCompletionNotifyChannels` | チャンネルごとの完了通知 override（`off` / `message` / `mention`） | なし       |
+| `slackThreadModeChannels` | Slackチャンネルごとのスレッド返信override（`true` / `false`） | なし |
 | `discordThreadModeChannels`       | チャンネルごとの Discord スレッド返信 override（`true` / `false`） | なし       |
 
 ### 設定の確認・変更
 
-| コマンド                                         | 説明                                                                                                 |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `/settings`                                      | 現在の設定を表示                                                                                     |
-| `/models [backend]`                              | 利用可能なモデル一覧を表示（省略時は許可された全バックエンド）                                       |
-| `/restart`                                       | ボットを再起動（`.env` の `XANGI_SELF_LIFECYCLE` が `restart-only` の場合のみ）                      |
-| `/autoreply <on\|off\|default\|status>`            | このチャンネルのメンションなし応答を切替（再起動不要、`settings.json` に永続化）                     |
-| `/notify <off\|message\|mention\|default\|status>` | このチャンネルの完了通知を切替（再起動不要、`settings.json` に永続化）                               |
-| `/respondtobots`                                 | bot メッセージへの応答を ON/OFF トグル（反応対象は `RESPOND_TO_BOTS` 環境変数で事前指定）            |
-| `/threadmode <on\|off\|default\|status>`           | このチャンネルの Discord 発言ごとスレッド返信モードを切替（再起動不要、`settings.json` に永続化）    |
-| `/llmmode <agent\|chat\|default\|status>`         | このチャンネルの Local LLM 動作モードを per-channel で切替（`.env` の `CHANNEL_OVERRIDES` に永続化） |
-| `/llmeffort <none\|minimal\|low\|medium\|high\|xhigh\|max\|default\|status>` | このチャンネルの Local LLM `reasoning_effort` を切替（`.env` に永続化） |
+Discord・Web・Slackは共通の定義からコマンド・引数・ヘルプを生成します。`/help` が現在有効な操作の一覧です。
+
+| コマンド | 説明 |
+| --- | --- |
+| `/secret on\|off\|status` | シークレット会話の開始・終了・確認 |
+| `/new` / `/stop` / `/retitle` | 会話の新規作成・停止・タイトル再生成 |
+| `/skill [name] [args]` / `/<スキル名> [args]` | 現在の会話のWorkspaceにあるスキルを一覧・実行 |
+| `/agent list\|status\|set <id>\|reset` | 担当Agentの確認・切替。作業委譲の`agent run`とは別操作 |
+| `/workspace status\|list\|use <name>\|set <name> <path>\|reset` | 作業場所の確認・切替 |
+| `/backend status\|models\|set\|reset` | AI・モデル・effortの確認・変更 |
+| `/schedule add\|list\|remove\|toggle` | スケジュール管理 |
+| `/settings [item] [value]` | 設定概要・詳細設定の案内。項目指定時は設定を確認・変更 |
+| `/help` | 有効なコマンド一覧 |
+| `/autoreply <status\|on\|off\|default>` | Discord・Slackのメンションなし応答（有効化時のみ） |
+| `/threadmode <status\|on\|off\|default>` | Discord・Slackのスレッド返信（有効化時のみ） |
+
+通知・回答候補・Bot応答・Local LLMのmode/effortは独立コマンドを廃止し、`/settings`へまとめました。Discordでは`/settings item:notify value:mention`、Webでは`/settings llmmode chat`のように指定します。項目は`notify` / `replysuggestions` / `respondtobots` / `llmmode` / `llmeffort`、値を省略すると`status`、`default`で指定を解除します。通知はDiscordの対象チャンネル、回答候補は全プラットフォーム共通、Bot応答はDiscord全体、Local LLMの設定は現在の会話・チャンネルに適用します。設定画面からも対象チャンネルを選んで変更できます。Team一覧・編集はWeb設定画面にまとめ、`/team`は登録しません。
+
+`/models`は`/backend models [type]`へ統合しました。`/secret on|off|status`はDiscord・Webの共通コマンドです。`/restart`はコマンド一覧から外しています。再起動は管理用CLI、実行時間の延長は実行中のボタンを使います。シークレット機能と保存済み設定は削除していません。
+
+Webの担当・Workspace切替は既存会話を保持して新しい会話を作ります。実行中の切替は拒否します。担当Agentが選択されている間はそのAgentのWorkspaceを使い、独立した作業場所を選ぶには先に`/agent reset`します。`/new`は現在の担当・Workspace・backend overrideを引き継ぎます。Discordのチャンネルで変更した作業場所は、担当指定時は次の通常ターン、担当未指定時は次の`/new`から適用します。
+
+スキル一覧と実行は現在の会話のWorkspaceを使います。直接呼び出し名は小文字英数字・ハイフンへ変換し、予約語や変換後に重複する名前は`/skill`から実行します。Discordは起動時に登録済みWorkspaceのスキルを集め、登録上限まで直接コマンドを追加します。起動後に追加したスキルや上限で省略されたスキルも`/skill`から選べます。
+
+Web UIでは入力欄の `/` ボタンから候補を開き、スキルを選びます。引数を省略する場合も「実行」ボタンを押せます。Discord／Slack連携会話では、その会話のWorkspaceのスキルが候補に出ます。スキルを実行すると同じ会話で処理し、入力と結果を元のチャットへ届けます。
+
+SlackもDiscordと同じ定義から12種類を受付します。例外は独立したスレッド名を持たないSlackの`/retitle`です。`autoreply`・`threadmode`はSlackでも設定でき、Slackの返信経路へ即時適用します。ネイティブ操作にはSlack App側の登録が必要です。旧`/models`・`/restart`・`/delete`を削除し、[Slackセットアップ](slack-setup.md)の一覧へ揃えてください。登録なしの利用は通常のメンション・自然文依頼を使います。Telegram・LINEの既存コマンドは変更しません。
 
 ### バックエンド動的切り替え
 
@@ -742,9 +801,9 @@ Usage Hint を `status|set <backend> [--model <model>] [--effort <effort>] [--sc
 設定はチャンネルID単位で `CHANNEL_OVERRIDES` へ永続化され、同じチャンネル内のスレッドにも再起動なしで次のメッセージから反映されます。
 `scope:global`（Slackでは`--scope global`）は`AGENT_BACKEND` / `AGENT_MODEL` / `AGENT_EFFORT`と稼働中の既定ランナーを同時更新します。effortは選択モデルが対応する値だけ保存できます。実行中turnは旧ランナーで完了し、次のturnから全体へ反映されます。明示的なチャンネルoverrideは維持されます。
 
-`/models [backend]` は Discord、Slack、Web、Telegram、LINE で共通です。引数を省略すると `ALLOWED_BACKENDS` に含まれる全バックエンド、指定するとそのバックエンドだけを表示します。閲覧専用で、現在のバックエンドやモデル設定は変更しません。
+Discord・Webでは`/backend models [type]`、Slackでは同じ`/backend models [type]`、Telegram・LINEでは`/models [backend]`でモデル一覧を取得します。引数を省略すると `ALLOWED_BACKENDS` に含まれる全バックエンド、指定するとそのバックエンドだけを表示します。閲覧専用で、現在のバックエンドやモデル設定は変更しません。
 
-`/models` は、各CLIが提供する公式の一覧取得機能から現在のアカウントで利用可能なモデルを動的取得します。Codexは`app-server model/list`、Cursorは`cursor-agent models`、Grokは`grok models`、OpenCodeは`opencode models`、AntigravityはAgy 1.1.12以降の`agy --output-format json models`を使用します。旧Agyが`--output-format`を明示的に拒否する場合は`agy models`へフォールバックし、タブ区切り形式と従来の1列形式を受理します。Local LLMはOllamaの`/api/tags`またはOpenAI互換の`/v1/models`を使用します。Claude CodeやGitHub Copilot CLIのように独立した機械可読の一覧取得コマンドがないバックエンドは「取得非対応」と表示し、モデル名をハードコードで補いません。
+モデル一覧は、各CLIが提供する公式の一覧取得機能から現在のアカウントで利用可能なモデルを動的取得します。Codexは`app-server model/list`、Cursorは`cursor-agent models`、Grokは`grok models`、OpenCodeは`opencode models`、AntigravityはAgy 1.1.12以降の`agy --output-format json models`を使用します。旧Agyが`--output-format`を明示的に拒否する場合は`agy models`へフォールバックし、タブ区切り形式と従来の1列形式を受理します。Local LLMはOllamaの`/api/tags`またはOpenAI互換の`/v1/models`を使用します。Claude CodeやGitHub Copilot CLIのように独立した機械可読の一覧取得コマンドがないバックエンドは「取得非対応」と表示し、モデル名をハードコードで補いません。
 
 Webのスラッシュコマンドパレットでは、`/backend set`でbackendを選ぶと同じ動的取得結果からmodel候補を表示し、modelを選ぶとその組み合わせで利用可能なeffort候補を表示します。Web Project設定のmodel / effort候補も同じ取得結果を使用します。
 
@@ -757,7 +816,7 @@ xangi tool models --backend codex
 xangi tool models --backend codex --use gpt-5.4 --effort high
 ```
 
-現在の状態・設定を確認する操作は `status` に統一しています。設定確認の旧 `show` は受け付けません。登録項目の一覧は `list`、名前を指定したチームの詳細表示は `/team show id:` を使います。
+現在の状態・設定を確認する操作は `status` に統一しています。設定確認の旧 `show` は受け付けません。登録項目の一覧は `list`、チームの詳細はWeb設定画面か`xangi team show`で確認します。
 
 AIへの自然言語指示から設定を変える場合は、任意のスラッシュコマンド文字列を実行せず、許可された設定だけを扱う `runtime_settings` を使用します。`backend`、`llmmode`、`autoreply`、`notify`、`threadmode`、`replysuggestions`、`respondtobots` の `status` / `set` / `reset` を構造化引数で検証し、ネイティブコマンドと同じ保存経路へ反映します。Discordスレッドでは親チャンネルIDを `--channel` に指定します。
 
@@ -783,7 +842,7 @@ CHANNEL_OVERRIDES={"チャンネルID":{"backend":"local-llm","model":"nemotron-
 #### 永続化
 
 `/backend set` で変更した設定は `.env` の `CHANNEL_OVERRIDES` に自動保存されます。再起動後も設定が維持されます。
-Discord スレッド内では、`/backend`、`/llmmode`、`/llmeffort` は親チャンネルの `CHANNEL_OVERRIDES` を読み書きします。通常の会話セッションや実行ロックはスレッドIDで分離したまま、モデル・バックエンド設定だけ親チャンネルから継承します。
+Discord スレッド内では、`/backend`と`/settings`内のLocal LLM設定は親チャンネルの `CHANNEL_OVERRIDES` を読み書きします。通常の会話セッションや実行ロックはスレッドIDで分離したまま、モデル・バックエンド設定だけ親チャンネルから継承します。
 
 Docker環境では `.env` はコンテナ外にあるため、AI（Claude Code等）から変更されることはありません。
 
@@ -791,9 +850,9 @@ Docker環境では `.env` はコンテナ外にあるため、AI（Claude Code�
 
 Discordの `/workspace status` は、チャンネル設定に加え、選択中のエージェント名・パスと、実行した場所のセッションのパスを表示します。親チャンネルで「この場所では未固定」と出ても、スレッド内のセッションが未設定という意味ではありません。スレッドのセッションはそのスレッド内で確認してください。
 
-設定画面の「チャンネル」でも、DiscordまたはSlackのチャンネルを選び、登録済みワークスペースを保存できます。「既定のワークスペースを継承」でチャンネルの指定を解除します。変更は次の `/new` から適用され、既存の会話の作業場所は変わりません。担当エージェントが設定されている場合はその作業場所を表示し、個別変更を無効にします。担当の作業場所は「エージェント」設定で変更してください。
+設定画面の「チャンネル」でも、DiscordまたはSlackのチャンネルを選び、登録済みワークスペースを保存できます。「既定のワークスペースを継承」でチャンネルの指定を解除します。担当が未指定の場合、変更は次の `/new` から適用されます。担当エージェントが設定されている場合は Agent 自身の作業場所を保存し、現在のチャンネルとそのスレッドでは次の通常ターンから適用します。
 
-DiscordとSlackではチャンネルごとに作業ディレクトリを選べます。スレッドは親チャンネルの設定を継承します。設定変更は進行中・既存セッションへ遡って適用されず、`/new`後の新規セッションから反映されます。
+DiscordとSlackではチャンネルごとに作業ディレクトリを選べます。スレッドは親チャンネルの設定を継承します。進行中の処理は開始時に選んだ作業場所で続きます。
 
 | コマンド                                | 説明                                         |
 | --------------------------------------- | -------------------------------------------- |
@@ -866,7 +925,7 @@ RESPOND_TO_BOTS_MAX_CONSECUTIVE=3
 #### 制約・既知の制限
 
 - bot メッセージへの応答は **メンション・DM・`/autoreply` で有効化したチャンネル経由** でのみ発火する。bot メッセージだからといってチャンネル全体で勝手に反応する仕様ではない。bot 同士の応答テストを行う場合は対象チャンネルで `/autoreply` を有効化する必要がある。
-- `xangi tool discord_send` は通知抑止のため `allowed_mentions: { parse: [] }` 固定で送信する。そのため xangi tool 経由で送信されたメッセージ中の `<@user_id>` / `<@&role_id>` / `@everyone` は受信側の `message.mentions` に含まれない (Discord 公式仕様)。bot 同士のテストでメンション経由のトリガーは現状動かない。
+- `xangi tool discord_send` は `allowed_mentions.parse` を空にして本文のメンション通知を抑止し、返信元の投稿者へのメンションも抑止する。そのため xangi tool 経由で送信されたメッセージ中の `<@user_id>` / `<@&role_id>` / `@everyone` は受信側の `message.mentions` に含まれない (Discord 公式仕様)。bot 同士のテストでメンション経由のトリガーは現状動かない。
 - 上記の `xangi tool discord_send` の mention 抑制を一時的に解除したい場合は別途オプトイン機能の追加が必要（このスキル/機能のスコープ外）。
 
 ### メッセージ分割セパレータ
@@ -892,7 +951,9 @@ AIの応答テキストに `\n===\n`（前後に改行を含む `===`）が含�
 
 `/restart` や `xangi tool system_restart` は、起動中の xangi 自身に graceful shutdown を要求する低レベル操作です。実際に再起動して復帰させるのは、xangiの外側にある Docker / pm2 / systemd などの supervisor です。
 
-現在の会話を処理しているxangi自身を再起動するときは、子プロセスやスケジューラへ遅延委譲せず、`xangi tool system_restart`を直接使います。このコマンドの成功は再起動リクエストの受付を表し、再起動完了は新しいプロセスのstatus・起動時刻・起動ログで確認します。別cloneのサービス操作には、対象cloneの`./bin/xangi service restart`を直接実行して完了を待ちます。
+現在の会話を処理している本体だけを再起動するときは、`xangi tool system_restart`を直接使います。本体とローカルworkerをまとめて再起動するときは`xangi restart`を使います。このコマンドの成功は再起動リクエストの受付を表し、再起動完了は新しいプロセスのstatus・起動時刻・起動ログで確認します。別cloneのサービス操作には、対象cloneの`./bin/xangi service restart`を直接実行して完了を待ちます。
+
+専用Botの `system_restart` は既存の親子IPCで親本体へ依頼します。子の自己再起動権限は変更せず、親本体が自身の `XANGI_SELF_LIFECYCLE` と保存状態を確認して再起動を受け付けます。親の再起動中は配下の専用Botも一時切断されます。応答は受付を表し、復帰完了ではありません。IPC切断・タイムアウト時は結果不明として状態確認を促し、自動再試行しません。PM2 checkoutの `service start/restart` は既存登録を削除して起動し直すため、呼び出し元自身や祖先プロセスを対象にする操作は削除前に拒否します。PIDや親子関係を確認できない場合も中止します。独立した管理端末からの操作と、`xangi restart` の独立ジョブによる操作は維持されます。
 
 自己再起動の許可は管理者が `.env` の `XANGI_SELF_LIFECYCLE` で設定します。AI が runtime setting で変更するものではありません。停止は xangi 内部からは保証できないため、Docker / pm2 / systemd など外側のライフサイクル管理で行います。
 
@@ -1065,6 +1126,14 @@ XANGI_WORKSPACE=/home/user/my-workspace
 
 ## Extension連携
 
+拡張の登録・起動・認証はxangiインスタンス単位です。同じxangi配下のworkspace・エージェントは共通の拡張を利用します。`XANGI_TOOL_SERVER`がある会話では、`extension link / list / unlink`も`start / status`等と同じ親xangiへ送られ、呼出し元workspaceのregistryは読み書きしません。専用Discord・Slack Botでは、子プロセスのツールサーバーが拡張の登録・状態確認・API呼び出し等を親本体へ中継します。相対manifest pathは呼出し元のカレントディレクトリから解決します。接続・操作に失敗してもローカルregistryへ切り替えません。
+
+`XANGI_TOOL_SERVER`がないシェルの`link / list / unlink`は、従来どおりローカルregistryを扱うオフラインセットアップ用です。保存先は`XANGI_EXTENSIONS_FILE`、`DATA_DIR/extensions.json`、`WORKSPACE_PATH/.xangi/extensions.json`、OSの既定設定先の順で決まります。稼働中の親xangiの登録を変更する場合は、その親が渡すtool serverを使用してください。既存registryや拡張データの移動は不要です。拡張の起動時workspaceは親xangiの既定workspaceを維持します。searchの検索対象やtasksの保存先など、データの共有範囲は各拡張の仕様・設定に従い、呼出し元workspaceへ自動で切り替わりません。
+
+新規開発は`extension create`で本体同梱のAI向けガイドと、別配布テンプレートの公開先（devではローカルpath）を取得できます。現在の会話のAIが読み、必要な画面・デバイス入口・AI実行を選んで開発を進めます。コマンド自体はファイルや会話を作成しません。詳細は[開発ガイド](extension-development.md#開発コマンドによる入口)を参照してください。
+
+拡張を作る場合は、[拡張開発ガイド](extension-development.md)で設計思想、AIとの開発手順、現行契約と互換性を確認してください。この節は利用・運用の手順を扱います。
+
 拡張のブラウザ画面・HTTP API・WebSocket・SSEは、本体のWeb UIと同じポートで提供できます。ブラウザ側の入口は `/api/extensions/<id>/ui`、通信先は `/api/extensions/<id>/service/` です。拡張の内部HTTPサーバーはloopbackの自動割当ポートで動かし、利用者に個別ポートを設定させない構成を推奨します。機器接続や外部の音声・推論サーバーの通信は別です。
 
 拡張作者は画面のアセット・API・WebSocketを相対URLにしてください。独立した画面へ移動する場合は、manifestの `ui.path`（例 `/ui`）で `location.replace(new URL('./service/', location.href).href)` を返し、内部サービスの `/` で画面を配信できます。既存の単一HTML形式も従来どおり動作します。サービス中継はGET/HEAD/POST/PUT/PATCH/DELETE、最大32MiBのバイナリを含むリクエスト、逐次レスポンスに対応します。応答ヘッダーまで30秒、WebSocket接続まで10秒の上限を設け、SSEの接続時間は制限しません。
@@ -1072,7 +1141,7 @@ XANGI_WORKSPACE=/home/user/my-workspace
 本体はブラウザのOriginを確認してから拡張専用Bearerで転送します。本体のCookieやAuthorization、転送元認証ヘッダーを拡張へ渡しません。拡張のCookieは拡張別の名前とパスへ変換し、同じ拡張だけに戻します。上流の同一originへのリダイレクトも本体配下へ変換し、別originへのリダイレクトは拒否します。WebSocketには同じホストのOriginが必要です。拡張画面を操作できる利用者はその機能も使えるため、本体のアクセス範囲を適切に制限してください。音声・画面共有などのブラウザ機能には、本体側のHTTPSまたはlocalhostが必要です。
 
 
-外部extensionはWeb UIの「拡張」から追加・管理します。個別extensionの導入方法、設定、保存データ、UI、更新手順はxangi側へ複製せず、各repositoryの文書を正本とします。
+外部extensionはWeb UIの「拡張」から追加・管理します。公開リポジトリのURLを入力するには「GitHubリポジトリから追加」を開きます。個別extensionの導入方法、設定、保存データ、UI、更新手順はxangi側へ複製せず、各repositoryの文書を正本とします。
 
 CLIの`xangi extension restart --help`（または`-h`）は操作せずヘルプを表示します。`start`、`stop`、`restart`は対象IDが必須です。全拡張を対象にする場合だけ`--all`を明示します（例: `xangi extension restart xangi-search`、`xangi extension restart --all`）。`xangi tool extension_runtime`からの操作にも同じ制限を適用します。
 
@@ -1082,11 +1151,13 @@ managed extensionの子processには親xangiの`XANGI_EXTENSION_INSTANCE_ID`が�
 
 初回起動時も公式catalogのxangi-search、xangi-stackchan、xangi-even-g2、xangi-avatar、xangi-terminal、xangi-dots、xangi-stopwatchが表示されます。候補表示だけではrepositoryを取得・実行せず、「追加」を選んだ後に公開repositoryをcommitへ固定して検証し、専用のsetup会話を開始します。任意の公開GitHub repository URLを入力する導線と、開発用local manifestの設定も引き続き利用できます。
 
+「コミュニティ拡張」には掲載が承認されたGitHubリポジトリとコミットへのリンクが表示されます。「セットアップを開始」を押すと、固定の公開カタログで配布元・拡張ID・コミットを照合し、そのコミットのソースだけを取得します。manifestのIDも一致した場合にセットアップ会話を開きます。コミュニティ一覧を取得できない場合も、公式一覧とURLからの追加は利用できます。
+
 CLIや配備作業で先にlinkされたextensionには、利用可能な状態でも「セットアップ」が表示されます。選ぶとextensionを停止・再導入せず、repository内のsetup文書を使う専用会話を開きます。setup文書に承認待ちの設定・workspace変更・任意機能がある場合、LLMはそれをgenericな活用案や次回依頼へ先送りせず、重要な差分・影響・選択肢を具体的に提示します。返答待ちの項目は変更せず、未決の間はsetup完了と報告しません。setup、status、doctorの確認に成功した後は、LLMがextensionのREADMEと現在のworkspaceにあるREADME・AGENTS.md・上位directory構成を参照し、利用者の目的や既存workflowに合う活用案を2〜3件提示します。各案には適合理由、最初に依頼する文または操作、得られる結果を含めます。活用案の提示だけではworkspaceや設定を変更せず、自動化・外部送信・定期実行は別途確認してから実行します。
 
 Extensions画面で「削除」を選ぶと、即座に停止・登録解除せず、専用の`Remove: <displayName>`会話を開きます。LLMはrepositoryのsetup文書とREADMEを読み、現在のworkspaceに残るextension固有のhook、skill、`AGENTS.md`ルール、schedule、その他の設定を調べます。変更前に対象path・ID・削除内容・保持内容・影響を具体的に提示し、利用者はworkspace連携も解除するか、workspace変更を残してextensionだけ停止・登録解除するかを選択します。承認後にだけ最小差分でworkspaceを変更し、現在のxangi親processが所有する固定toolで停止・unlink・未登録・runtime停止をまとめて確認します。任意のPATH上のCLIは使いません。結果には完了状態、hook設定が反映される時点、再起動要否を含みます。download済みsource、extension所有data、index、設定、FACTは通常の削除では保持し、完全消去は別の明示確認に分離します。低levelの`DELETE /api/extensions/:id`は自動化と互換性のため停止・unlinkだけを行います。
 
-公開GitHub repositoryから追加し、manifestに`update.prepare`を宣言したextensionには「更新を確認」が表示されます。選ぶとdefault branchの最新commitを確認し、`Update: <displayName>`という専用会話を開きます。会話は現在版と対象commitを説明してから、xangi親processの固定更新toolを実行します。更新toolは対象commitを再確認し、停止、source差し替え、更新準備、再link、起動、`doctor`を順番に行います。途中で失敗した場合は旧sourceへ戻し、更新前に動作中だったextensionを再起動して`doctor`します。permission、capability、entrypoint、agent backend、UI mapping、更新準備commandが増加・変更された場合は更新前に追加承認が必要です。更新成功後は同じ会話で、LLMが更新後のsetup文書・同梱スキルとworkspace側の同名スキル・関連する`AGENTS.md`ルールを比較します。APIや操作手順などに実質的な差分がある場合だけ、理由、対象path、変更概要を提案します。extension更新への承認はworkspace変更の承認を兼ねないため、スキルや`AGENTS.md`は改めて承認されるまで変更しません。local manifestは更新元repositoryを持たないため対象外で、background自動更新も行いません。
+公開GitHub repositoryから追加し、manifestに`update.prepare`を宣言したextensionには「更新を確認」が表示されます。公式一覧やURLから追加した拡張ではdefault branchの最新commitを確認します。コミュニティ拡張の「掲載コミットの更新を確認」は公開カタログに現在掲載されているcommitだけを確認します。対象commitが現在のcommitと異なる場合に、`Update: <displayName>`という専用会話を開きます。会話は現在版と対象commitを説明してから、xangi親processの固定更新toolを実行します。更新toolは対象commitを再確認し、停止、source差し替え、更新準備、再link、起動、`doctor`を順番に行います。途中で失敗した場合は旧sourceへ戻し、更新前に動作中だったextensionを再起動して`doctor`します。permission、capability、entrypoint、agent backend、UI mapping、更新準備commandが増加・変更された場合は更新前に追加承認が必要です。更新成功後は同じ会話で、LLMが更新後のsetup文書・同梱スキルとworkspace側の同名スキル・関連する`AGENTS.md`ルールを比較します。APIや操作手順などに実質的な差分がある場合だけ、理由、対象path、変更概要を提案します。extension更新への承認はworkspace変更の承認を兼ねないため、スキルや`AGENTS.md`は改めて承認されるまで変更しません。local manifestは更新元repositoryを持たないため対象外で、background自動更新も行いません。
 
 更新準備はshell文字列ではなく、実行programと引数を分離して宣言します。xangiは新sourceの最終配置directoryをworking directoryとして、shellを介さず実行します。
 
@@ -1133,6 +1204,12 @@ WEB_CHAT_HOST=127.0.0.1
 ## Local LLM
 
 xangiのLocal LLMバックエンドはOpenAI互換API（`/v1/chat/completions`）を使用します。OllamaとvLLM、その他のOpenAI互換サーバー（LM Studio、llama.cpp等）に対応しています。
+
+### トークン使用量
+
+非ストリーミングでは通常のレスポンスから、ストリーミングでは使用量を含むイベントから、推論サーバーが返した入力・出力トークン数を取得します。どちらも同じ形式で会話ログに記録します。
+
+ツール実行後の続きや再生成など、1ターンで複数のレスポンスを受け取った場合は、それぞれの使用量を合算します。入力・出力のどちらかが欠けたレスポンスがあれば、そのターンのトークン数は記録せず、集計上は未計測になります。推論サーバーが返した実測の0は記録します。
 
 ### 実行中の停止
 
@@ -1496,6 +1573,22 @@ OSS 公開前提のため log の中身が後で公開されても問題ない�
 
 ## セキュリティ
 
+### 既知の秘密情報フィルタ
+
+`XANGI_SECRET_FILTER_ENABLED` は既定で `true`（ON）です。`false` で、この既知値フィルタのマスク・送信停止・AI向け警告指示を無効にします。Webの「設定」→「セキュリティ」→「既知の秘密情報フィルタ」からも変更できます。保存した設定は再起動後に反映されます。
+
+環境変数に読み込まれた既知の秘密値を完全一致で検出します。実値に加えてJSONエスケープ・URLエンコードした表現も照合します。`TOKEN`、`PASSWORD`、`PASSWD`、`SECRET`、`API_KEY`、`PRIVATE_KEY` という名前、または `_` に続くそれらの接尾辞を持つ変数が対象です。空値は登録しません。独自名は `XANGI_SECRET_FILTER_ENV_KEYS=DATABASE_URL,MY_CREDENTIAL` のように変数名を追加します。この設定に秘密値自体を書かないでください。
+
+- 共通ランナーに渡すプロンプト・userText・hookが追加した本文と、Local LLMのツール結果を `[REDACTED_SECRET]` に置換します。Local LLMツールの引数に既知値が含まれる場合は実行前に拒否します。
+- 共通ランナーの応答に既知値があれば、本文を送信停止通知に置き換え、構造化添付を破棄します。ストリームでは秘密の先頭と一致する末尾を保留し、チャンクをまたぐ一致も検出します。検出前に送信済みの通常文は取り消しません。
+- Discordツールの引数・リクエスト本文・添付の実送信バイト列を検査し、一致があればAPIを呼ぶ前に拒否します。認証用のAuthorizationヘッダーは検査対象外です。履歴・検索結果の本文は、元の全文をマスクしてから200文字へ省略します。
+- 共通の添付結果構築処理ではファイル名とUTF-8の内容を検査し、検査できない場合も添付を止めます。この拒否で添付の自動復旧は行いません。
+- `/api/execute` の結果・エラー、共通ランナーのツール表示・質問、`privacyConsole` とtrajectoryの対象項目もマスクします。
+
+管理対象の入力・ツール結果をマスクした場合や、ツール操作を拒否した場合は、AIへ「利用者に警告する」「秘密値や元の本文を再掲しない」「符号化・分割・別経路で再送しない」という固定指示を付けます。これはAIへの指示であり、利用者への警告が必ず届く保証や、本体からの独立した自動通知ではありません。最終応答そのものの検知は、従来どおり本体が送信停止通知へ置き換えます。警告のためだけの追加LLM呼出しは行いません。
+
+これは限定した経路の漏洩低減策です。未知の秘密、部分的な開示、任意の符号化・分割・画像・圧縮ファイルは保証しません。ランダムさや行動の機械学習による検出は含みません。外部CLIが直接読むファイル・内部ツールの結果・CLI自身のログや履歴・直接の外部通信、既存の管理API、環境変数以外のsecret store全体は監視しません。共通添付検査後にファイルが書き換わる競合も防ぎません。`media_send` は検査したバイト列をそのまま送ります。同一OSユーザーの任意コード実行への隔離境界ではなく、監視外の送信経路を制限して併用する必要があります。短い値も完全一致するため誤停止があり、変数名が自動対象の名前でも非秘密の値を設定する場合は注意してください。
+
 ### 環境変数のホワイトリスト
 
 AIエージェント（CLI spawn / Local LLM exec）に渡す環境変数は `src/safe-env.ts` で管理。ホワイトリストに記載された変数のみ渡され、`DISCORD_TOKEN` 等のシークレットはAIからアクセス不可。
@@ -1643,13 +1736,27 @@ Webから送信した通常会話・Discord/Slack連携会話も、同じ初回A
 
 ### WebチャットUI
 
+<p>
+  <img src="images/chat-desktop.png" width="640" alt="架空のノートアプリについて相談するWeb ChatのPC画面。左に会話一覧、右に会話と入力欄">
+</p>
+
+<p>
+  <img src="images/chat-mobile.png" width="320" alt="架空のノートアプリについて相談するWeb Chatのモバイル画面">
+</p>
+
+架空のノートアプリの相談を使ったWeb Chatの実画面です。画面例の会話・履歴・返信候補はすべてダミーデータです。モバイルでは画面下部のナビゲーションから機能を切り替えられます。[再撮影手順](readme-screenshots.md)も参照できます。
+
 通常のWeb UI/APIは読取り・変更の両方で別Originからの要求を拒否し、ワイルドカードCORSを付けません。CLIなどOriginを送らないclientは利用できます。拡張device ingressだけは独立したBearer認証契約でcross-originを維持します。Tool Serverのcommand実行・GitHub token発行はloopback client専用で、これらのlocal専用APIを外部proxyで公開しないでください。
 
 全体backend/model/effortを設定操作で明示変更した場合は、再起動後もその値を初期セットアップの選択より優先します。単なる起動用環境値では初期セットアップを上書きしません。内部保存フラグ`XANGI_GLOBAL_BACKEND_OVERRIDE`で両者を区別します。
 
-入力欄は文章量に合わせて伸縮し、送信後は1行分の高さに戻ります。候補文の挿入など、入力操作以外で文章が変わった場合も高さを更新します。
+入力欄は文章量に合わせて伸縮し、送信後は1行分の高さに戻ります。候補文の挿入など、入力操作以外で文章が変わった場合も高さを更新します。PCではEnterで送信、Shift+Enterで改行します。iPhone・iPad・AndroidではEnterで改行し、送信ボタンで送信します。画面幅や向きで操作は変わりません。Ctrl+Enter／Cmd+Enterでも送信でき、iPadの外付けキーボードでも使えます。日本語変換中の確定では送信しません。
+
+応答中も入力・添付できます。「完了後に送信」を押すと、この画面を開いている間、現在の処理が終わってから予約順に1件ずつ送信します。待機中の投稿は「予約をキャンセル」で個別に取り消せます。「停止」や送信エラーの後は待機中の送信を一時停止し、「待機中の送信を再開」で続行します。通常の入力中の下書きは自動送信時にも保持します。待機内容は画面内だけに保持し、再読込・ペインを閉じる操作では失われます。
 
 `/settings`では、共通`runtime_settings`が扱う7項目（backend、llmmode、autoreply、notify、threadmode、replysuggestions、respondtobots）と、日常運用で使う非秘密の起動設定を変更できる。チャンネル固有設定はプラットフォームを選び、接続先から取得したチャンネル名で対象を選択する。保存値には対応するチャンネルIDを使い、選択したチャンネルの保存済み設定と現在の実効値を各項目に表示する。各項目には「即時反映」「次のturnから」「再起動後」を表示する。
+
+ページ上部の目次から、表示、ワークスペース、エージェント、チーム、接続とAPIキー、起動設定に移動できます。起動設定の各グループは、見出しを選ぶと開きます。
 
 「個別設定のあるチャンネルを見る」を押すと、選択中のDiscord／Slackでバックエンド・モデル・推論強度・動作モードを個別指定したチャンネルだけを一覧表示します。一覧用の取得はボタン操作時だけ実行し、設定画面の初期表示には追加しません。閉じて再び開くと取得済み一覧を使い、「設定一覧を更新」で再取得できます。チャンネル名を取得できなくても保存済み設定をIDで表示し、行のボタンから編集対象に選択できます。エージェント・チーム指定による実効設定とは区別した、保存済みのバックエンド設定一覧です。
 
@@ -1673,13 +1780,19 @@ Slackのチャンネル名取得にはBot Token Scopeの`channels:read`（パブ
 | `WEB_CHAT_PORT`    | WebチャットUIのポート                                                                                                                                                                    | `18888`    |
 | `WEB_CHAT_HOST`    | bindするホスト。`127.0.0.1`は同じ端末だけから到達可能で、別端末から使うにはSSH port forwardingやTailscale Serveが必要。`0.0.0.0`は全インターフェースへ公開する。Web UI自体には認証がない | `0.0.0.0`  |
 
+スマートフォンでは会話右端の「…」から別ペイン・停止・完了・Project移動・削除を操作できます。操作ボタンの常設下段をなくし、会話一覧をコンパクトに表示します。
+
+会話一覧の見出し横にある「表示」から、Chat（Discord・Slack等）、Web、自動実行の表示／非表示を個別に切り替えられます。自動実行は配信先に関係なく、予定・定期巡回などを起点に作られた会話を指します。モニターも同じ分類関数を使います。初期状態はChat・Webを表示し、自動実行は非表示です。旧版の保存値から初めて移行するときも自動実行をオフにし、Chat・Webの選択は引き継ぎます。その後の選択はこのブラウザーに保存します。検索・Project選択・追加読込・自動更新にも適用され、開いているペインは閉じません。設定を閉じると見出しと同じ1行に収まります。非表示の種類が多い場合も「さらに読み込む」から過去の会話を取得できます。
+
 Web ChatはReact + Viteで、新規会話、セッション検索と段階読込、最大8ペイン、ペイン復元、履歴の段階読込、Markdown、編集・削除・コピー、添付、Stop・タイムアウト延長、返信候補、slash commandとskill GUIを提供する。ユーザーの発言とxangiの回答はどちらもMarkdownで表示し、編集・コピーでは元のテキストを使う。Web会話とDiscord会話では、応答を途中で停止した場合も、それまでの応答を履歴に残す。各ペインの入力欄下には、現在のmodel、そのSessionで現在有効なrunner cwd、最後に完了したturn時点のcontext使用量をstatuslineとして表示する。取得できない項目は表示せず、スマートフォンではpathを省略表示する。共通メニューは「チャット / ファイル / 予定 / 監視」で、`/schedules`ではWeb / Discord / Slack / Telegram予定の作成・編集・停止・削除ができる。Web予定は実行ごとに新しい会話を作り、任意のProjectへ所属させられる。セッション名をクリックすると現在のペインで開き、`＋ ペイン`で追加した空ペインにも同じ操作でセッションを表示できる。Web / Discord / Slack由来の各メッセージには`/chat/<appSessionId>#message-<messageId>`形式のリンク操作がある。リンクを開くと対象メッセージへ移動して強調表示し、同じxangiに接続したDiscordまたはSlackへ貼ると、そのメッセージ1件を命令ではない引用データとして参照する。HTTP版の指名問い合わせは送信元ごとの通常Web Sessionへ履歴とprovider文脈を保存する。Discordセッションでは`このDiscordで続ける`を選ぶと、Web入力を共通受付へ渡し、同じ会話ID・AI文脈で応答する。AI処理完了後、ユーザー本文・添付を元のDiscordチャンネル／スレッドへ投稿し、その後に回答・出力ファイルを投稿する。本文中の「ユーザー（Web）」「AI：エージェント名」で発言者を区別する。エージェント未選択時は作業ディレクトリ名を表示する。投稿アカウントは接続済みBotのまま。Web専用コマンドは利用できない。`Web会話として分岐`は元の履歴を引き継ぐ独立したWebセッションを作る。Slackも`このSlackで続ける`で元の会話へ投稿できる。
+
+Markdownの単一改行は既定で改行として表示します。ファイラーのファイル一覧にある「表示」メニューから「Markdownの改行をそのまま表示」を切り替えられます。OFFにすると、従来どおり段落内の改行を空白として表示します。設定は同じブラウザ・同じ接続先に保存され、チャット（ユーザー・AI両方）とファイルのMarkdownプレビューで共通です。開いている別タブにも反映します。コードブロック・明示的な改行・編集やコピーの原文は保持します。ブラウザが保存を拒否した場合は通知し、現在の画面にのみ反映します。
 
 指名問い合わせは既定で`INTER_INSTANCE_CHAT_PEERS`に登録したURLへBearer認証付きHTTPで送る。受信元は`INTER_INSTANCE_CHAT_ALLOWED_PEERS`へカンマ区切りで指定でき、未設定または`*`は正しい共有tokenを持つ全instanceを許可する。
 
 Web Projectは会話・共通情報をまとめます。管理方法と移行は下記「プロジェクトとエージェントの共用」を参照してください。
 
-同じサーバの `http://localhost:<WEB_CHAT_PORT>/workspace` は、設定済み `WORKSPACE_PATH` のbrowser/editor。ディレクトリを辿り、1 MiB以内のMarkdown・テキスト・JSON/JSONL/YAML/TOML、C/C++・Rust・Go、Astro・Vue・Svelte・Sass系を含む主要コード形式、ログ・diff・patch・TSV・CFGを開いて編集できる。Markdownは編集とプレビューを切り替え、`Ctrl/Cmd+S`でも保存できる。上部の「ワークスペース」で作業場所を選択する。「表示」メニューから名前・更新日時の昇順／降順に並び替え、Markdown frontmatterの`tags`で絞り込める。iPadなどの2列表示では、チャットと同じ上部の「☰」ボタンでファイル一覧を開閉できる。編集中の内容と一覧の幅は開閉しても維持される。ファイル一覧の幅をドラッグまたは矢印キーで変えられ、スマートフォンではファイル一覧とエディタを画面単位で切り替える。Web Chatの回答にあるテキストファイル参照はこの画面の`/workspace?path=...`へ開き、`:12`または`#L12`の行指定があれば編集表示で該当行を選択する。編集表示では行番号をデフォルトで表示する。ヘッダーの`行番号`でオン／オフを切り替えられ、設定は同じブラウザに保存される。行番号がオンの間は長い行を折り返さず横スクロールで表示し、オフでは折り返す。Markdown・HTMLのプレビューには行番号を付けない。ヘッダーの`rawで開く`から従来の生ファイル配信も利用できる。コードブロックとインラインコード内の`MEDIA:`は説明用テキストとして扱い、メディアへ変換しない。
+同じサーバの `http://localhost:<WEB_CHAT_PORT>/workspace` は、設定済み `WORKSPACE_PATH` のbrowser/editor。ディレクトリを辿り、1 MiB以内のMarkdown・テキスト・JSON/JSONL/YAML/TOML、C/C++・Rust・Go、Astro・Vue・Svelte・Sass系を含む主要コード形式、ログ・diff・patch・TSV・CFGを開いて編集できる。Markdownプレビュー内の相対ファイルリンクは文書のあるフォルダを基準に開き、選択中のワークスペースを引き継ぐ。Markdownは編集とプレビューを切り替え、`Ctrl/Cmd+S`でも保存できる。上部の「ワークスペース」で作業場所を選択する。「表示」メニューから名前・更新日時の昇順／降順に並び替え、Markdown frontmatterの`tags`で絞り込める。iPadなどの2列表示では、チャットと同じ上部の「☰」ボタンでファイル一覧を開閉できる。編集中の内容と一覧の幅は開閉しても維持される。ファイル一覧の幅をドラッグまたは矢印キーで変えられ、スマートフォンではファイル一覧とエディタを画面単位で切り替える。Web Chatの回答にあるテキストファイル参照はこの画面の`/workspace?path=...`へ開き、`:12`または`#L12`の行指定があれば編集表示で該当行を選択する。編集表示では行番号をデフォルトで表示する。ヘッダーの`行番号`でオン／オフを切り替えられ、設定は同じブラウザに保存される。行番号がオンの間は長い行を折り返さず横スクロールで表示し、オフでは折り返す。Markdown・HTMLのプレビューには行番号を付けない。ヘッダーの`rawで開く`から従来の生ファイル配信も利用できる。コードブロックとインラインコード内の`MEDIA:`は説明用テキストとして扱い、メディアへ変換しない。
 
 `WORKSPACE_BROWSER_EXCLUDE=logs,skills,hooks,tmp/web-uploads` で一覧から非表示にするフォルダを指定できる。workspace相対パスの完全一致で、`hooks` は直下だけが対象（`src/hooks` は表示される）。末尾の `/` は省略可能。未設定・空欄なら除外なし。設定で隠れたフォルダ数を一覧に表示する。直接リンクでの閲覧・編集は引き続き可能。変更は再起動後に全workspaceへ適用される。
 
@@ -1699,7 +1812,7 @@ Workspace API:
 
 同じサーバの `http://localhost:<WEB_CHAT_PORT>/monitor` はセッションの監視・状態切替ページ。Sessionを「作業中」「完了」の2列に自動分類し、All / Chat / Webで絞り込める。エラーと中断は作業中カードの状態ラベルと色付きドットで区別する。Sessionに進捗カードがあれば、一覧カードへ現在工程と完了工程数、詳細へ未着手・現在・完了の全工程と補足を文字ラベル付きで表示する。正式な構造化取得口から利用枠を取得できたproviderを、現在のSession有無にかかわらず「AI利用量」に表示し、Codexは共通枠だけを表示する。対象はCodex、GitHub Copilot、Antigravity、Claude Codeで、取得できない値は推定しない。アカウント枠は60秒ごと、Sessionのcontext使用量はturn完了時に更新する。providerカードは折り畳め、不要なproviderは非表示にしてブラウザへ保存できる。カードを選ぶとまず詳細を表示し、バックエンド・モデル・effortと最後に確定したcontext使用量を確認できる。状態、Discord / Slackの会話先、完了ターン数、更新時刻、イベント履歴は常時表示し、チャンネル・スレッド・セッション等の内部IDは折りたたみに格納する。詳細の「会話を開く」から`/chat/<appSessionId>`へ移動する。完了Sessionは直近24時間を表示し、履歴から再開または分岐できる。初回取得後は`GET /api/sessions/stream`のSSEでturn開始・進捗カード・完了・context更新を受け取るため、セッション一覧を定期ポーリングしない。Codexはapp-server、GitHub Copilotは公式SDK、Antigravityは公式statusline JSONを使用する。Claude CodeのcontextはCLIのresult event、アカウント枠はCLI標準のstream-json制御要求（`get_usage`）を使用する。TUI解析・statusline設定は不要で、モデル呼び出し（枠の消費）も発生しない。この応答形式はCLI側でExperimental扱いのため、形式変更時はClaude Code枠が表示されなくなることがある。APIキー・Bedrock・Vertex経由ではアカウント枠が存在しないため表示されない。
 
-同じサーバの `http://localhost:<WEB_CHAT_PORT>/schedules` は予定管理ページ。`GET /api/schedules`で全プラットフォームの予定とスケジューラ状態を取得し、`POST /api/schedules`でWeb / Discord / Slack / Telegram予定を作成する。Web予定は`projectId`を任意指定でき、実行時に新しいWeb会話を作る。`PATCH /api/schedules/:id`は予定内容または有効状態を変更し、`DELETE /api/schedules/:id`は予定を削除する。
+同じサーバの `http://localhost:<WEB_CHAT_PORT>/schedules` は予定管理ページ。「予定を追加」または一覧の「編集」でフォームを開く。`GET /api/schedules`で全プラットフォームの予定とスケジューラ状態を取得し、`POST /api/schedules`でWeb / Discord / Slack / Telegram予定を作成する。Web予定は`projectId`を任意指定でき、実行時に新しいWeb会話を作る。`PATCH /api/schedules/:id`は予定内容または有効状態を変更し、`DELETE /api/schedules/:id`は予定を削除する。
 
 補足: 「AI利用量」の各アカウント枠は、バーの塗りで実使用率を示す。Codexのように期間長を公式データから取得できる枠と、Claude Codeのように枠の定義から期間長が確定する枠では、破線マーカーと数値で期間内の経過時間から求めた「目安」も示す。Claude Codeで表示する対象は5時間枠・週次枠・モデル別週次枠のみで、追加クレジット等の金額情報は表示しない。AntigravityはGeminiモデルとサードパーティモデルごとに5時間枠・週次枠をまとめて表示する。公式statuslineが期間長を返さず、未使用枠のリセット時刻が動くことがあるため、目安は推定表示しない。Agyがセッションの推定`cost`を返す場合だけSession詳細に推定利用料を表示し、xangi側では金額や通貨を推定しない。
 
@@ -1821,6 +1934,28 @@ Grok CLI backend は xAI の `grok` コマンドを使用します。非対話�
 
 ### Antigravity CLI（`AGENT_BACKEND=antigravity` 時）
 
+Google AI StudioのAPIキーで利用するには、xangiの `.env` または「接続とAPIキー」／ `xangi settings` に `GEMINI_API_KEY` を設定し、xangiを再起動してください。有効な設定値がなければ、従来どおりAgyの認証設定を使います。画面から保存したキーを一時的に使わない場合は、実行環境または `.env` に `GEMINI_API_KEY=` を明示して再起動してください。キーを指定した場合は、通常応答・ストリーミング・モデル一覧取得で、Agyにセッション限定の `--settings '{"modelProvider":"gemini"}'` と環境変数を渡します。Agyの保存済み設定は変更せず、認証失敗時にアカウントログインへ切り替えません。この設定には `--settings` とAPIキー認証に対応したAgyが必要です。 [Agy公式認証ガイド](https://antigravity.google/docs/install#using-a-gemini-api-key)
+
+セットアップと `xangi rescue` でも保存済みキーを読み込み、同じ認証指定を使います。CLIでも `.env` の値を優先し、明示した空欄で保存済みキーを無効にできます。
+
+APIで使うモデルを指定する場合は、`.env` に `ANTIGRAVITY_API_MODEL=gemini-3.5-flash-lite` のようにGemini APIのモデルIDを設定します。キーが有効な場合だけ、そのモデルをAgyへセッション限定で登録し、通常応答・ストリーミング・setup／rescueの既定として明示指定します。会話で選択したモデルがある場合はそちらを優先します。Agyの共有設定ファイルや起動アダプターは不要です。未指定時は従来のAgyモデル選択を維持します。
+
+モデル一覧にも指定モデルを含め、Discordでは既定モデルを25件の候補上限より先に表示します。他のモデルも名前の一部を入力して絞り込めます。無料キーで全モデルが使えるわけではありません。モデル別の[料金](https://aistudio.google.com/docs/pricing)とプロジェクトの利用上限を確認してください。無料枠が0のモデルは、キーを登録しても利用できません。
+
+シェルから継承した `GEMINI_API_KEY` も対象です。キーが有効なとき、または既定バックエンドがAntigravityのときは、起動ログにAgyの認証方式を表示します。保存済みのキーを空欄の環境設定で無効にしている場合は、「接続とAPIキー」にその状態を表示します。
+
+APIキーの利用枠・課金はGemini APIプロジェクトに紐づきます。キー設定時はMonitorでAgyの個人契約枠を取得せず、statuslineの個人契約枠も表示しません。キーを外せば従来の表示方法に戻ります。認証方式を切り替えた場合など、Agyが以前の会話を見つけられず、依頼の処理を始めていないと確認できた場合に限り、xangiは会話履歴を引き継がずに同じ依頼を1回だけ再実行し、回答にその旨を表示します。その他の理由で再開できない場合は、新規会話を開始してください。xangiで技術的に選べる認証方式がすべての契約で利用できるわけではありません。[公式FAQ](https://antigravity.google/docs/faq)と利用規約を確認してください。
+
+Agy 1.5.7以降は、実行モードが未保存の場合、対応アカウントではヘッドレス実行もAutoで始まります。従来のDefaultを維持するには、`ANTIGRAVITY_MODE`を未指定にし、xangiと同じOSユーザーでAgyの `/config` → Agent Mode → Default を選びます（`agentMode: ""` が保存されます）。更新後は無人実行の代表タスクで権限の挙動を確認してください。`SKIP_PERMISSIONS=true`でも、保護対象コマンドや管理者ポリシーによる承認要件がなくなるわけではありません。
+
+Gemini 4 Hydrogen (XHigh) が `/models antigravity` に出る環境では、そのモデルID（`gemini-4-hydrogen-xhigh`）を選ぶことでXHighを利用できます。Antigravityの独立したeffort設定には `xhigh` を指定せず、effortは未指定にしてください。
+
+タイムアウトの共通エラー通知は短文とし、途中回答を含めません。Discordの通常応答は途中回答を明示的に添え、2,000文字を超える場合は「…（以下省略）」を表示します。Telegramの通常応答は途中回答を分割して送ります。スケジュールやその他のコマンドの共通エラー通知は短文のみです。途中回答とJSONの生出力はErrorの通常のログ出力・JSON化には含めません。stderrの未知の `AGY_ERROR.reason` は診断用に保持するだけで、終了理由や再試行禁止とはみなしません。
+
+Agy 1.5.0以降のprint timeoutは終了コード3の失敗として扱い、自動再試行しません。JSON / stream-jsonの `finished_reason: print_timeout` を通常エラーと区別し、返された途中回答と未完了の通知を一緒に表示します。最終本文が空のstreamでは受信済みの差分を残します。`AGY_ERROR` の `reason` と検証済み診断情報（終了タスク名が本文に含まれる場合はその情報も）を保持します。途中回答はチャット側の表示上限に従います。失敗した会話IDは診断用に保持しますが、新しいチャンネルの会話として自動登録・再開しません。
+
+1.5.0はtimeout未指定時の隠れた30分制限を撤廃しましたが、xangiは引き続き明示的な `--print-timeout` と自身の実行期限を使います。旧版の終了コード0・`SUCCESS`＋途中回答は互換性のため従来の未完了通知付き回答として返します。
+
 既定のprint timeoutの余裕は起動・終了処理のためのもので、途中回答の取得を保証するものではありません。MCP初期化などが余裕時間を超える環境では、`ANTIGRAVITY_PRINT_TIMEOUT`をさらに短く調整してください。明示した値はそのまま使用します。
 
 Agy 1.1.28はprint timeout時に途中回答を返し、終了コード0・`SUCCESS`になる場合があります。xangiはstderrの `[agy] print timeout after ... with turn in progress; returning partial output` を終了時に確認し、本文と会話IDを保持して「時間上限に達したため未完了」と通知します。空本文でも通知を返します。非ゼロ終了、通常のエラー、最終resultの欠落は従来どおりエラーです。途中回答を受け取った場合は同じ会話で続きを依頼してください。自動再送はしません。
@@ -1833,7 +1968,7 @@ Agy 1.1.27以降のJSON / stream-json最終結果に`denied_actions`がある場
 
 statuslineの`conversation_title`は、`conversation_id`が一致する最新のAntigravityセッションへ補助情報として保存し、Monitor詳細の「AI側の会話名」に表示します。xangiのタイトルは上書きしません。反映は利用量取得時に行い、既存のstatusline設定をそのまま使用できます。
 
-Monitorの利用量は `agy --print /usage --output-format json` から取得し、失敗時はstatuslineの保存値へフォールバックします。どちらも表示名ではなく枠IDで「Gemini共通枠」「Gemini 4 Argon」「Claude・GPT共通枠」を識別します。Agy 1.4.0の実出力で確認したArgonの `gemini-argon-wtu-weekly` は「専用枠」として週次使用率とリセット日時を表示し、5時間枠は補いません。公式説明ではProのArgonは別枠、Ultraでは大きなGemini枠に含まれます。プラン名から枠を推定せず、公式データに返った枠だけを表示します。未知の枠も消さずに残します。
+Monitorは、Agy 1.5.22以降の `agy usage --output-format json` で会話を開始せずに利用量を取得します。旧版が `usage` サブコマンドを未対応として拒否した場合だけ、`agy --print /usage --output-format json` を使います。取得できなければstatuslineの保存値へフォールバックします。いずれも表示名ではなく枠IDで「Gemini共通枠」「Gemini 4 Argon」「Claude・GPT共通枠」を識別します。Agy 1.4.0の実出力で確認したArgonの `gemini-argon-wtu-weekly` は「専用枠」として週次使用率とリセット日時を表示し、5時間枠は補いません。公式説明ではProのArgonは別枠、Ultraでは大きなGemini枠に含まれます。プラン名から枠を推定せず、公式データに返った枠だけを表示します。未知の枠も消さずに残します。
 
 1.1.27で追加された一時的なモデル相談`/model <name> <prompt>`は、対話CLI向けです。1.1.27の実機では`agy -p '/model <name> <prompt>' --output-format json`が`/model takes no arguments`（終了コード2）となるため、xangiのヘッドレス経路では未対応です。`--disable-slash-commands`の既定動作は維持します。
 
@@ -1851,7 +1986,7 @@ help確認が5秒でtimeoutした場合はSIGTERMを送り、さらに1秒後に
 
 headless実行はMCP初期化完了後に`init`イベントを返します。`Streaming`ログの後、`init`前で長く待つ場合はAgyログとMCP serverの起動状態を確認してください。
 
-`ANTIGRAVITY_MODE=accept-edits|auto|plan` でAgyの実行モードを明示できます。未指定時はAgyの設定を引き継ぎます。設定はバックエンドによらず起動時に検証・正規化し、不正値は警告して未指定扱いにします。`XANGI_CONFIG_STRICT=true` なら起動時にエラーにします。既存のhelp確認で `--mode` の対応も調べ、一時的な失敗では同じリクエスト内でhelpだけを1回再確認します。各確認は5秒で打ち切り、終了しないhelpプロセスは停止してから再試行します。未対応が確定した場合、2回とも確認に失敗した場合、Stopされた場合は実プロンプトを開始しません。実プロンプトを再送することはありません。Agy 1.3.2以降の `--dangerously-skip-permissions` はツールの承認だけを省略し、計画を自動承認しません。無人実行で計画レビューを避けたい場合は `ANTIGRAVITY_MODE=accept-edits` を選びます。`auto` は追加承認が必要な場合があり、`plan` はArtifact Review設定に従います。`auto` のツール審査を利用する場合は `SKIP_PERMISSIONS=false` も設定してください。`true` のままならモードによらず従来どおりツール承認を省略します。
+`ANTIGRAVITY_MODE=accept-edits|auto|plan` でAgyの実行モードを明示できます。未指定時はAgyの設定を引き継ぎます。設定はバックエンドによらず起動時に検証・正規化し、不正値は警告して未指定扱いにします。`XANGI_CONFIG_STRICT=true` なら起動時にエラーにします。既存のhelp確認で `--mode` の対応も調べ、一時的な失敗では同じリクエスト内でhelpだけを1回再確認します。各確認は5秒で打ち切り、終了しないhelpプロセスは停止してから再試行します。未対応が確定した場合、2回とも確認に失敗した場合、Stopされた場合は実プロンプトを開始しません。実プロンプトを再送することはありません。Agy 1.3.2以降の `--dangerously-skip-permissions` はツールの承認だけを省略し、計画を自動承認しません。無人実行で計画レビューを避けたい場合は `ANTIGRAVITY_MODE=accept-edits` を選びます。`auto` は追加承認が必要な場合があり、`plan` はArtifact Review設定に従います。`auto` のツール審査を利用する場合は `SKIP_PERMISSIONS=false` も設定してください。`true` では承認省略フラグを渡しますが、Agy 1.5.2以降の保護対象や管理者ポリシーの制約は残ります。
 
 Agy 1.4.3では、空のartifact情報によって通常ファイルの書き込み・編集が拒否される問題と、空ファイル作成の失敗が修正されています。旧版との互換性と他のartifact-pathエラーへの備えとして、xangiのworkspace書き込みガイダンスと一度だけのリカバリは維持します。
 
@@ -1907,11 +2042,17 @@ GitHub公式の`copilot`コマンドを別途インストールし、対話画�
 | `LOCAL_LLM_TOOL_SEARCH_ENABLED`         | tool 遅延ロード機能（`tool_search`）を有効化                                 | `true`                                                           |
 | `LOCAL_LLM_TOOL_SEARCH_LIMIT`           | `tool_search` が 1 回で返す最大ツール数                                      | `8`                                                              |
 | `LOCAL_LLM_ALWAYS_LOADED_TOOLS`         | 常駐 tool 名（カンマ区切り）。ここに無い tool は deferred 扱い               | `read,write,edit,exec,glob,grep,send_file,web_fetch,tool_search` |
+| `LOCAL_LLM_LOOP_SIMILAR` | 類似ループ判定（`on` / `off`）。完全一致3連続の判定は常に有効 | `on` |
+| `LOCAL_LLM_LOOP_SIMILAR_THRESHOLD` | 類似度の閾値（0より大きく1以下） | `0.85` |
+| `LOCAL_LLM_LOOP_SIMILAR_MATCH_COUNT` | 遮断までの過去の類似一致数（今回を含まない正の整数） | `2` |
+| `LOCAL_LLM_LOOP_WINDOW` | 類似判定だけの履歴件数（一致数以上、最大1024） | `8` |
 | `EXEC_TIMEOUT_MS`                       | execツールのタイムアウト（ミリ秒）                                           | `120000`                                                         |
 | `WEB_FETCH_TIMEOUT_MS`                  | web_fetchツールのタイムアウト（ミリ秒）                                      | `15000`                                                          |
 | `LOCAL_LLM_READ_MAX_BYTES`              | readツールのファイルサイズ上限（バイト）                                     | `524288`（512KB）                                                |
 | `LOCAL_LLM_READ_JSON_MAX_BYTES`         | readツールでJSONを読むときの上限（バイト）                                   | `5120`（5KB）                                                    |
 | `LOCAL_LLM_WRITE_MAX_BYTES`             | writeツールのコンテンツサイズ上限（バイト）                                  | `524288`（512KB）                                                |
+
+ループ判定の設定はrunner作成時に読み込みます。数値が不正、または履歴件数が一致数未満なら、数値3項目をまとめて既定値へ戻します（`off`の指定は維持）。空値は各項目の既定値を使い、`LOCAL_LLM_LOOP_SIMILAR`は`off`以外なら有効です。同じtool内で比較し、`read`はworkspaceを基準に解決した対象パスの一致だけを数えます。存在するファイルのsymlinkも同じ対象として扱い、パスの数字・大文字小文字を一律に潰しません。異なるファイルの連続readは通ります。`exec`はコマンド全体の類似判定を維持するため、別ファイルへのコマンドが誤検知される場合は`LOCAL_LLM_LOOP_SIMILAR=off`で回避できます。完全一致3連続の保護とwrite/edit成功後の履歴リセットは維持されます。
 
 ローカルのOpenAI互換サーバ（vLLM/SGLang）のハイブリッドQwen3モデルには、`LOCAL_LLM_THINKING`を`chat_template_kwargs.enable_thinking`として送ります。ストリーミング・非ストリーミング共通です。明示した`reasoning_effort`が優先され、`none`なら思考OFF、それ以外ならONになります。チャンネル・呼び出し単位のeffortは環境変数の既定値より優先します。モデル名が`qwen3`で始まる場合（名前空間付きも可）が対象で、`thinking`を含む名前は除外します。任意の別名ではサーバ側の設定が必要です。OpenRouter・Ollama・他モデル系統の挙動は変更しません。思考と回答は同じ出力トークン枠を使うため、ONにする場合は十分な枠で動作を検証してください。
 
@@ -1921,6 +2062,7 @@ GitHub公式の`copilot`コマンドを別途インストールし、対話画�
 | 変数 | 説明 |
 | ---------------------------------- | ---------------------------------------------------------------------------------- | ------- |
 | `SLACK_BOT_TOKEN` | Slack Bot Token（xoxb-...） |
+| `SLACK_USER_TOKEN` | 本人名義の `--as user` 操作用User OAuthアクセストークン（任意） |
 | `SLACK_APP_TOKEN` | Slack App Token（xapp-...） |
 | `SLACK_ALLOWED_USER` | 許可ユーザーID |
 | `SLACK_AUTO_REPLY_CHANNELS` | メンションなしで応答するチャンネルID |
@@ -2053,9 +2195,17 @@ Grokは実行したセッション・作業ディレクトリ・時間範囲に�
 
 ## プロジェクトとエージェントの共用
 
-チャットのサイドバーでプロジェクト名を選ぶと、その会話一覧を表示します。「すべての会話」で絞り込みを解除できます。プロジェクト見出しの「＋」で作成し、各行の「…」から直接設定画面を開き、名前・共通指示・担当・接続先を編集します。「プロジェクト」見出しを押すと一覧全体を開閉でき、閉じた状態は同じブラウザで再読み込み後も保持します。閉じても選択中のプロジェクトや会話の絞り込みは変わらず、「すべての会話」で解除できます。6件以上ある場合は「すべて表示」で一覧を展開できます。全体の設定はサイドバー下部の「全体設定」から開きます。
+チャットのサイドバーでプロジェクト名を選ぶと、その会話一覧を表示します。「すべての会話」で絞り込みを解除できます。プロジェクト見出しの「＋」で作成し、各行の「…」から直接設定画面を開き、名前・共通指示・担当を編集します。「プロジェクト」見出しを押すと一覧全体を開閉でき、閉じた状態は同じブラウザで再読み込み後も保持します。閉じても選択中のプロジェクトや会話の絞り込みは変わらず、「すべての会話」で解除できます。6件以上ある場合は「すべて表示」で一覧を展開できます。全体の設定はサイドバー下部の「全体設定」から開きます。
 
-プロジェクトは会話と共通指示をまとめます。エージェントは名前・基本指示・ワークスペース・使用AIを持つ独立した設定です。Project設定で新しい会話の担当Agent／Teamと接続先チャンネルを選べます。Project外の「新規会話の担当」には登録済みの全エージェントを表示します。会話のプロジェクトを移動しても担当を保持します。Agent指定中は担当の設定を優先し、個別設定の変更には担当の解除が必要です。
+プロジェクトの上の「エージェント」は、見出しを押して一覧を開閉できます。開閉状態はブラウザに保存され、次に同じブラウザで開いたときも引き継がれます。担当を選ぶと、その担当の会話に絞り込めます。「＋ 新しい会話」で同じ担当と会話を始め、各行の歯車から個別設定を開けます。「アバター」の画像を選ぶとサイドバーとエージェント一覧に反映されます。画像が未設定の担当にはペットの静止画を表示し、素材がなければ名前の頭文字を出します。会話でのペット表示をオフにしても、一覧の静止画は表示します。「初期表示に戻す」でこの表示に戻せます。
+
+設定の「会話にペットを表示」は担当ごとに保存し、既定はオンです。素材がある担当のペットは、Web UI で開いた会話のヘッダー中央に表示され、待機・考え中・応答中に合わせて動きます。OS の視差効果を減らす設定が有効な場合は静止表示になります。ペットが未登録なら担当設定の「作成を依頼」で、担当の Web 会話を開き、xangi に互換スプライトの作成を依頼できます。担当固有の素材はワークスペースの `assets/xangi-pets/<URLエンコードしたエージェントID>/pet.json` に置き、なければ xangi-pets と共通の `assets/xangi-pets/pet.json` を使います。
+
+「すべての会話」の下の「会話の状態」で「すべて」（既定）・「未完了」・「完了」を選べます。プロジェクト・エージェント・検索・表示元の絞り込みと併用できます。再読み込みすると状態は「すべて」に戻ります。
+
+PCではサイドバー右端をドラッグすると幅を変更でき、同じブラウザで再読み込み後も保持します。境界にフォーカスして左右キー（Shift併用で大きく変更）、Home／Endでも調整できます。ダブルクリックで標準幅に戻り、ドラッグ中のEscで変更を取り消します。画面を狭めても保存した幅は変わりません。モバイルでは従来どおり開閉して使います。
+
+プロジェクトは会話と共通指示をまとめます。エージェントは名前・基本指示・ワークスペース・使用AIを持つ独立した設定です。Project設定で新しい会話の担当Agent／Teamを選べます。Project外の「新規会話の担当」には登録済みの全エージェントを表示します。会話のプロジェクトを移動しても担当を保持します。Agent指定中は担当の設定を優先し、個別設定の変更には担当の解除が必要です。
 
 詳しくは[プロジェクトとエージェントの共用](design.md#プロジェクトとエージェントの共用)を参照してください。
 
@@ -2063,25 +2213,27 @@ Grokは実行したセッション・作業ディレクトリ・時間範囲に�
 
 設定画面の「エージェント」で追加・編集・削除、名前・基本指示・使用モデルの確認ができます。プロジェクト画面の「エージェント設定」「ワークスペース設定」は、それぞれ設定画面の該当項目へ移動します。どの会話からでも同じエージェントを呼び出せます。
 
+エージェントの削除に失敗した場合は、確認画面を閉じずに理由を表示します。Teamのリーダー・メンバーとして使用中の場合は、先にTeamの設定から外してください。確認画面ではキャンセルや再試行ができます。
+
 
 ### チャンネルの担当と設定の優先順位
 
-WebのサイドバーでProjectを選び、設定から新しい会話の担当Agent／TeamとDiscord／Slackの接続先チャンネルを指定します。Agent／Teamの追加・編集は設定画面で行います。
+全体設定の「エージェント」で、担当ごとにDiscordまたはSlackの作業チャンネルを1つ設定できます。「＋ 新しい会話」を選ぶと、指定した担当に作業チャンネルがある場合は入力欄に投稿先が表示され、最初の送信でスレッドが作られます。「担当指定なし」の場合は、Project内でも担当を付けずWeb内で会話を始めます。担当に作業チャンネルがない場合も、会話はWeb内で始まります。
 
-1つのProjectに接続できるチャンネルは1つです。同じチャンネルを複数のProjectへ接続できません。接続後に始まる通常会話と予約実行にProjectの共通指示と担当が適用されます。既存の会話や過去ログは取り込まれず、担当変更や接続解除後も既存会話の設定は保持されます。Projectの担当が未指定の場合は、チャンネルの担当、全体の既定担当の順に使用します。Projectに設定中のAgent／Teamは削除できません。
+WebとDiscord／Slackで同じ会話を続けられ、Webからの入力も作業チャンネルに表示されます。通常のメンション・自動応答設定が適用されます。Webから本文や添付を送れます（1回10件まで）。受付前の明確な入力エラーでは添付を保持し、受付後の通信切断では同じ受付IDを確認します。編集・削除の双方向同期には対応していません。
 
-接続Projectで「＋ 新規」から本文を送信すると、接続先にスレッドが作成されます。WebとDiscord／Slackのどちらからでも同じ会話を続けられ、Webからの入力も接続先に表示されます。通常のメンション・自動応答設定が適用されます。Webから本文と添付ファイルを送信できます。添付は📎で選択し、本文なしでも送信できます（1回10件まで）。受付前の明確な入力エラーでは添付を保持し、受付後の通信切断では同じ受付IDを確認します。Web専用コマンド、編集・削除の双方向同期には対応していません。
+担当に専用Botを設定している場合は、そのBotでチャンネルを列挙し、スレッドを作成して返信します。専用Botの接続が無効・未接続・複数有効の場合は、設定を確認してください。Discordではチャンネルの閲覧、公開スレッド作成、スレッド内の送信権限が必要です。Slackではチャンネル候補を取得でき、Appがそのチャンネルに投稿できる必要があります。
 
-「＋ 新規」の隣の▾からシークレット会話を選べます。シークレットはWeb内だけで会話し、Projectの既定担当を引き継ぎません。「終了して破棄」で終了します。
+「＋ 新しい会話」の隣の▾からシークレット会話を選べます。シークレットはWeb内だけで会話し、Projectの既定担当を引き継ぎません。「終了して破棄」で終了します。
 
 チーム・子エージェントの会話は親と同じProjectに表示されます。一覧の「別ペインで開く」から親の会話と並べて確認できます。
 
 
 Discord/Slackでは `/agent list`、`/agent status`、`/agent set <ID>`、`/agent reset` を使います。Discordのsetでは `id` オプションを選ぶと登録済みエージェントの候補が表示され、名前またはIDで絞り込めます。Webの設定画面でもプラットフォーム・チャンネル・担当を選択できます。Slackの `/agent` はSlack AppのSlash Commandsへの登録が必要です。
 
-Agent指定時は、その担当のバックエンド・モデル・推論設定・ワークスペースをまとめて使用します。チャンネルの個別設定は保存したまま適用せず、解除すると元に戻ります。未指定値は全体既定または選択バックエンドの既定値を使用し、異なるバックエンドのモデル名は引き継ぎません。担当指定中に個別のモデル・作業場所を変更する操作は拒否します。
+Agent指定時は、その担当のバックエンド・モデル・推論設定・ワークスペースをまとめて使用します。チャンネルの個別設定は保存したまま適用せず、解除すると元に戻ります。未指定値は全体既定または選択バックエンドの既定値を使用し、異なるバックエンドのモデル名は引き継ぎません。担当を指定したチャンネルでは、バックエンド・モデル・推論強度・Local LLMの動作モード・作業場所の変更をAgentに保存します。次の通常ターンでは新しい設定でセッションを開始し、前の通常会話の履歴を保持します。実行中のターン、シークレット会話、既存のProject会話と依頼スレッドの追加指示では従来のスナップショットを使用します。通知・自動応答・スレッドモードはチャンネル設定です。デフォルト担当のAIは全体設定、専用Discord Botでは、担当の作業チャンネルの `/backend set` からもAI設定を変更できます。
 
-担当の設定・解除は処理中に拒否し、次の投稿から新しいセッションで開始します。投稿履歴・ファイルは削除しません。Discordのスレッドは親チャンネルの担当、Slackのスレッドは所属チャンネルの担当を使います。スレッド独自の担当設定はこの版では扱いません。Discord/Slackの担当の設定一式はセッション開始時に保存し、担当の編集は新しいセッションから適用します。予約実行にも担当の指示と作業場所を使用します。
+担当の設定・解除は処理中に拒否し、次の投稿から新しいセッションで開始します。投稿履歴・ファイルは削除しません。Discordのスレッドは親チャンネルの担当、Slackのスレッドは所属チャンネルの担当を使います。スレッド独自の担当設定はこの版では扱いません。Discord/Slackの担当の設定一式はセッション開始時に保存します。エージェント設定画面から直接編集した内容は、新しいセッションから適用します。予約実行にも担当の指示と作業場所を使用します。
 
 `xangi agent delete <ID>` はWebと同じ削除ルールを使用します。チャンネルに設定中、未完了または実行中の会話から参照されている担当は削除できず、参照先を表示します。解除・会話完了後に削除しても会話本文と作業ファイルは残ります。
 
@@ -2120,6 +2272,7 @@ xangi workspace list
 xangi workspace create --name 資料用 --path /absolute/path/to/docs
 xangi workspace set-path WORKSPACE_ID --path /absolute/path/to/new-docs
 xangi agent create --name 執筆担当 --workspace-id WORKSPACE_ID --prompt "出典を示す"
+xangi agent update AGENT_ID --name "情報整理" --workspace-id WORKSPACE_ID
 xangi agent list
 xangi team create --name 資料チーム --members-json '[{"agentId":"AGENT_ID","role":"執筆"},{"agentId":"xangi:default","role":"確認"}]' --prompt "根拠を確認する"
 xangi team show 資料チーム
@@ -2127,9 +2280,11 @@ xangi team show 資料チーム
 
 IDは直前のコマンドの結果を使います。別のリーダーを指定する場合は `--leader-agent-id ID` を加えます。同じAgentをリーダーとメンバーの両方には指定できません。`--max-concurrency`（既定16）と `--serialize-workspaces true|false`（既定false）も画面と同じ設定です。コマンドはxangiが起動した会話内から実行し、稼働中の保存処理を使います。委譲された子Agentはこれらの設定を作成できません。途中の作成が失敗しても、先に保存した設定は残ります。取得済みIDを再利用して続けます。
 
+`agent update AGENT_ID --name 名前 --workspace-id WORKSPACE_ID` で、指定した名前・ワークスペース割当だけを変更できます。どちらか一つだけでも指定できます。ID・指示・AI設定・Teamや拡張からのID参照は維持されます。既定のエージェントには `default` または `xangi:default` を指定します。子エージェントからの更新は拒否されます。変更先は `workspace list` にある登録済みIDを指定してください。新しい会話・依頼から変更先を使い、保存済みの会話は元のワークスペースを保持します。ファイルは移動しません。
+
 `workspace set-path` は既定以外の登録パスを変更します。ID・Agentの参照・チャンネル割当は維持され、新しい会話から変更先を使います。保存済みの会話は元のパスを保持するため、変更先で作業するときは新しい会話を開始してください。移動先は登録時と同じ検査を通る既存ディレクトリが必要です。ファイルやGit worktreeの移動・修復は行いません。既定のパスは `WORKSPACE_PATH` で設定します。
 
-ワークスペースの作成は既存フォルダの登録です。設定された登録可能範囲を守り、フォルダの新規作成・移動・削除は行いません。設定画面の3つの一覧は「＋ 作成」「編集」と、フォーム末尾の「キャンセル → 作成／保存」を共通化しています。ワークスペースの編集は表示名だけで、ID・パス・会話やAgentの参照は維持します。「登録解除」はファイルを残し、既定や使用中の登録は保護します。Agentの作業チャンネルの変更は、フォーム保存とは別に即時保存されます。
+ワークスペースの作成は既存フォルダの登録です。設定された登録可能範囲を守り、フォルダの新規作成・移動・削除は行いません。設定画面の3つの一覧は「＋ 作成」「編集」と、フォーム末尾の「キャンセル → 作成／保存」を共通化しています。ワークスペースの編集は表示名だけで、ID・パス・会話やAgentの参照は維持します。「登録解除」はファイルを残し、既定や使用中の登録は保護します。ワークスペースの登録解除・チーム削除に失敗した場合も、エージェント削除と同様に確認画面内に理由を表示し、キャンセルや再試行ができます。Agentの作業チャンネルの変更は、フォーム保存とは別に即時保存されます。
 
 ### エージェントへの依頼
 
@@ -2145,7 +2300,7 @@ xangi agent create --name "実装担当" --workspace /absolute/path/to/worktree 
 
 runは受付後に実行IDを返します。waitは最大25秒待ち、`succeeded` / `failed` になるまで同じIDで繰り返します。実行中の依頼をrunで再送しないでください。`status --id 実行ID` は即座に状態を返します。子には担当の指示・依頼文を渡します。親の会話全体は自動共有しないので、必要な背景を依頼に含めます。親は結果を確認して回答へ統合します。子からはdefaultへの問い合わせだけが可能で、その他の再委譲はできません。親ごとの同時依頼は既定16件です。`AGENT_MAX_CONCURRENT_REQUESTS` で1〜64の整数に設定できます。
 
-プロジェクトの設定は名前・共通指示・新しい会話の担当Agent／Team・接続先チャンネルです。エージェントは名前・ワークスペース・役割・個別指示・使用AIを設定します。
+プロジェクトの設定は名前・共通指示・新しい会話の担当Agent／Teamです。エージェントは名前・ワークスペース・役割・個別指示・使用AIを設定します。
 
 プロジェクトは共通指示・関連する会話と成果物をまとめる単位です。キャラクターの外見や音声はAvatarで設定し、Avatarの会話にはエージェントだけを使います。会話開始時の担当を保存します。通常会話・子への依頼は、その担当自身のワークスペースを使います。親や呼び出し元の作業場所で上書きしません。担当なしの実行のみ、呼び出し元が作業場所を指定できます。
 
@@ -2155,7 +2310,11 @@ runは受付後に実行IDを返します。waitは最大25秒待ち、`succeede
 
 `xangi agent list`には予約済みの宛先`xangi:default`も表示します。`xangi agent run default --task "質問と必要な背景"`（`run xangi:default`も可）で問い合わせられます。インスタンスのデフォルトの作業場所・AI設定で新しい会話を開始します。呼び出し元の設定や既存の親の会話履歴は引き継ぎません。結果は既存の完了通知と`status` / `wait`で受け取れます。回答は参考情報であり、ユーザーの承認ではありません。
 
-委譲された子もdefaultへの問い合わせと自分の依頼結果の取得ができます。子は`wait`で回答を受け取り、自分の作業結果に反映してから完了してください。問い合わせを受けたdefaultからの再委譲、および他の宛先への多段委譲は禁止です。同じ宛先への重複依頼・同時実行数の制限も適用します。`inter_chat_ask`は別のxangiインスタンス専用で、この機能のための設定追加は不要です。
+委譲された子もdefaultへの問い合わせと自分の依頼結果の取得ができます。子は`wait`で回答を受け取り、自分の作業結果に反映してから完了してください。問い合わせを受けたdefaultからの再委譲、および他の宛先への多段委譲は禁止です。同じ担当にも別の仕事を同時依頼できます。同時実行数の制限は受付中の依頼も含みます。`inter_chat_ask`は別のxangiインスタンス専用で、この機能のための設定追加は不要です。
+
+selfの既定は `--context fresh` です。`--context history` を明示すると、最後の完了回答までのxangi保存済み会話を最新200件以内でコピーします。古いメッセージの省略を表示し、48000文字を超えるコピーは拒否します。現在の未完了ターン、providerのツール履歴・推論・内部状態は引き継がず、起動後の親の変更も同期しません。完全なprovider forkではありません。並行編集では別worktreeを登録し、selfに `--workspace-id ID` を指定できます。
+
+別の仕事には別の `--request-id KEY` を使います。同じ依頼の再送では同じキーを指定すると既存の実行を返します（受付中は同じキーでの再確認を案内します）。キーの使い回しによる内容・設定の変更は拒否します。キーなしの呼び出しは毎回新規依頼です。
 
 ### エージェントの実行設定
 
@@ -2166,7 +2325,11 @@ local-llmを選ぶとAgent（ツールを使って作業）/Chat（会話のみ�
 
 ### 拡張のお気に入り
 
-Extensionsのインストール済みで画面を持つ拡張は、「☆ お気に入り」で左メニューへ登録できます。スマホでは「その他」から開きます。Extensions上部の「お気に入り」で上下ボタンによる表示順変更と解除ができます。「編集」で表示名を変更でき、空欄で保存すると標準名に戻ります。標準名は先頭の `xangi-` を省略し、拡張ごとのアイコンを表示します。長い名前は左メニューで2行まで表示し、マウスを重ねるかキーボードでフォーカスすると全文を表示します。スマホの「その他」では折り返して表示します。設定はxangi本体に保存され、同じ本体へ接続するPC・スマホで共通です。画面の再表示や端末へ戻ったときに最新の設定を読み込みます。停止中・削除済みなどで利用できない項目は、拡張一覧へ移動して状態を確認できます。
+同じタブで直前に読み込んだお気に入りは先に表示し、バックグラウンドで最新の登録情報へ更新します。ブラウザの保存領域を使えない場合はAPIから読み込みます。本体内で開いた拡張の「xangiホーム」は本体のナビゲーションと重複するため隠し、拡張を単独で開いた場合は残します。
+
+拡張を開いても本体のサイドバーを表示したまま切り替えられます。お気に入り欄はスクロールバーを表示せず、ホイール・タッチ・キーボードでスクロールできます。お気に入り表示は全拡張の稼働確認を待たず、登録情報から読み込みます。停止中の拡張は一覧で状態を確認してください。
+
+Extensionsのインストール済みで画面を持つ拡張は、「☆ お気に入り」で登録できます。お気に入り一覧の名前から直接開けます。各項目の「サイドバー表示」をOFFにすると、お気に入りに残したまま左メニューとスマホの「その他」から非表示にできます。既存・新規のお気に入りは初期状態でONです。スマホでは「その他」から開きます。Extensions上部の「お気に入り」で上下ボタンによる表示順変更と解除ができます。「編集」で表示名を変更でき、空欄で保存すると標準名に戻ります。標準名は先頭の `xangi-` を省略し、拡張ごとのアイコンを表示します。長い名前は左メニューで2行まで表示し、マウスを重ねるかキーボードでフォーカスすると全文を表示します。スマホの「その他」では折り返して表示します。設定はxangi本体に保存され、同じ本体へ接続するPC・スマホで共通です。画面の再表示や端末へ戻ったときに最新の設定を読み込みます。削除済みなどで画面の登録を確認できない項目は、拡張一覧へ移動して状態を確認できます。
 
 <a id="agent-command-guidance"></a>
 
@@ -2229,13 +2392,15 @@ Discordの`/backend`では`type: openrouter`を選び、`model`欄に`gemini`や
 
 ### Team（メンバーの編成）
 
+同じAgentを複数の担当枠へ追加できます。`team show` が返す `memberId` で、`--assignments-json '[{"memberId":"担当枠ID","task":"独立した仕事"}]'` を指定します。旧 `agentId` 形式も、そのAgentの担当枠が1つなら使用できます。重複する担当枠には `memberId` が必要です。保存時に枠IDを省略すると自動生成し、既存TeamのagentIdも一意な枠IDとして扱います。
+
 設定の「チーム」または対話でメンバーと共通指示を登録します。リーダー未指定なら呼び出し元の会話が分担・統合を担当し、指定した場合はそのAgentが担当します。サブリーダー・報告先の設定はありません。
 
 - Agentの「基本指示」に専門性・得意分野・普段の振る舞いをまとめます。旧「役割」の本文は基本指示へ移行します。チーム側へ同じ文をコピーしていた場合は重複する担当文だけを外し、独自の担当文は残します。
 - チーム内の「担当」は任意です。空欄なら依頼時にリーダーが分担します。Agentの指示をコピーせず、そのチーム固有の担当が必要な場合だけ入力します。
 - チームの共通指示と、今回の前提・担当作業はそれぞれ子に渡されます。子は親の会話全体を知りません。
 
-Teamはチャンネルへ割り当てず、呼び出し元から `team run` で選びます。Discordの `/team list` と `/team show id:` は登録内容の確認用です。Agentのチャンネル割当はDiscord・Slackを通して0〜1か所です。別のチャンネルへ移すには現在の割当を解除します。処理中の割当変更は拒否します。
+Teamはチャンネルへ割り当てず、呼び出し元から `team run` で選びます。登録内容はWeb設定画面か`xangi team list/show`で確認します。Agentのチャンネル割当はDiscord・Slackを通して0〜1か所です。別のチャンネルへ移すには現在の割当を解除します。処理中の割当変更は拒否します。
 
 Web UIのエージェント一覧と編集画面には現在の作業チャンネルを表示します。編集画面からDiscord/Slackのチャンネルを選択して設定・解除できます。変更時は現在の紐づきを解除してから新しいチャンネルを選びます。この操作はAgentの基本設定の保存とは別に即時保存されます。処理中の変更は拒否し、失敗時は設定を保持します。重複割当エラーにも現在のプラットフォームとチャンネルID（Discordではチャンネル参照）を表示します。名前を取得できない設定先はIDで表示します。
 
@@ -2270,6 +2435,8 @@ AIタイトル生成は本文と並行し、最大60秒でタイトル専用処�
 
 ### 子Agentの経過確認と結果通知
 
+モニターの既存の「作業中／完了」カードで、直接依頼・Teamの実行・担当枠を確認できます。子は独立したカードとして会話の終了状態に従って分類し、通常の完了／再開操作が使えます。カード内にTeam名・親へのリンク・結果通知状態を表示します。親カードの子一覧は初期状態で折り畳み、状態別の件数を表示します。依頼要約は子の詳細を選んだときに表示します。完了カードには通常の期間フィルターが適用され、親が表示範囲外でも子カードから親の会話を開けます。子の成功と親の取りまとめ完了は別で、結果確認待ちの子は確認・採用後に終了します。
+
 Discord・Slackの予定処理からAgent・Teamへ依頼した場合も、その予定処理の会話で結果確認を続けます。同じ投稿先で進行中の通常会話へ結果を混ぜず、会話の選択も切り替えません。ユーザーが予定の履歴を明示的に終了・アーカイブした場合は自動再開しません。Webの予定からの依頼は、その予定が作ったWeb会話へ戻ります。
 
 Discord・Slack・Web・LINE・Telegramでは、子が完了すると依頼した親のセッションで結果確認と応答を再開します。予定実行とは別の経路を使います。待機中に親を終了・削除したり、同じ投稿先で別の会話へ切り替えたりした場合は自動再開せず、再試行上限後に結果と再開失敗を通知します。親セッションを特定する情報のない旧依頼も同様です。配送先の未接続が確定している場合は保存済み結果の投稿だけを再試行し、AI処理は繰り返しません。配送成否が不明な場合は重複投稿を避けて自動再送しません。
@@ -2290,13 +2457,14 @@ Local LLMのツール生成が出力上限に達した場合、または必須�
 
 ## シークレットモード（極力ログを残さない会話）
 
-Discordのスラッシュコマンドでは、`/threadmode` と同じく `mode` が必須です。`on (開始)`・`off (終了)`・`status (現在の設定を表示)` から選択します。
+DiscordとWebは`/secret on|off|status`を共通コマンドとして提供します。Discordではmodeが必須です。
 
 会話を通常の履歴として保存したくないときに使います。完全な無記録・匿名化・AI提供元のゼロ保持を保証する機能ではありません。
 
-- Discord / Telegram / LINE: 同じ会話先で `/secret on` を送信し、開始メッセージを確認してから内容を送ってください。`/secret status` で確認、`/secret off` で終了します。`/new` など明示的な会話リセットも終了操作です。切り替えコマンドと機密内容を一緒に送らないでください。
+- Telegram / LINE: 同じ会話先で `/secret on` を送信し、開始メッセージを確認してから内容を送ってください。`/secret status` で確認、`/secret off` で終了します。`/new` など明示的な会話リセットも終了操作です。切り替えコマンドと機密内容を一緒に送らないでください。
+- Discord: `/secret on`で開始、`/secret status`で確認、`/secret off`で終了します。開始確認後に内容を送ります。自然文による操作も維持しています。
 - Slack: `/secret on` で専用スレッドを作成します。開始確認後、そのスレッドへ返信してください。チャンネル本体への投稿には適用しません。`/secret off/status` は同じ利用者がそのチャンネルで開始したスレッドが対象です。Slack App側にコマンドの登録が必要です（[Slack設定](slack-setup.md)）。
-- Web: サイドバーの「シークレット」で新規会話を作成します。会話上部の表示でモードを確認できます。`/secret on/off/status` も使用できます。「完了」または「削除」でメモリ内の会話を破棄します。ペイン・ブラウザタブを閉じるだけではサーバー側の会話は終了しません。
+- Web: サイドバーの「シークレット」で新規会話を作成します。会話上部の表示でモードを確認できます。`/secret on|off|status`もコマンドパレットから選べます。「完了」または「削除」でメモリ内の会話を破棄します。ペイン・ブラウザタブを閉じるだけではサーバー側の会話は終了しません。
 
 Discord / Slack / Telegram / LINEで終了した後は、次の通常メッセージを受け取った時点で通常セッションを作成します。終了操作だけでは空の通常セッションを作成しません。
 
@@ -2319,7 +2487,7 @@ Slack Appへのスラッシュ登録を使わず、通常のメッセージと�
 - `@xangi /stop`: その会話の処理を停止。`!stop`、`stop` も対応。
 - `@xangi !delete [ts]`: Bot投稿の削除。通常投稿では `/delete` ではなく `!delete`（引数なしなら `delete` も可）。
 
-`/models`、`/settings`、`/backend`、`/agent`、`/skill`、`/restart`、`/delete` はSlackに登録したスラッシュコマンドを使用します。メンション後にこれらを書いても、専用処理にはならず通常のAI入力です。通常投稿で有効なコマンドも、権限・Botの応答条件を満たす必要があります。
+`/settings`、`/backend`、`/agent`、`/workspace`、`/skill`、`/schedule`、`/help`、`/autoreply`、`/threadmode`はSlack Appに登録したスラッシュコマンドを使用します。旧`/models`、`/restart`、`/delete`は受付しません。メンション後にこれらを書いても、専用処理にはならず通常のAI入力です。通常投稿で有効なコマンドも、権限・Botの応答条件を満たす必要があります。
 
 シークレット操作は自然文でも指定できます。Slackでは、例えば次のようにメンション付きで単独の依頼を送ります。
 
@@ -2370,14 +2538,14 @@ AI別の確認資料: [Cursor CLI設定](https://cursor.com/docs/cli/reference/c
 
 <a id="agent-self-delegation"></a>
 
-通常会話から自分と同じ担当への依頼も可能です。新しい独立会話として実行し、元の会話履歴は引き継ぎません。この自己依頼で起動された担当は、明示許可したTeamへの一段委譲を除き、defaultへの問い合わせを含め再委譲できません。自己依頼の制限は実行情報に保存され、再起動後も維持されます。
+通常会話から `xangi agent run self --task "依頼内容と必要な背景"` で、親の担当指示・実効AI設定・作業場所を引き継いだ独立セッションを起動できます。同じAgentへの複数の仕事は並列に動きます。`default` は従来どおりインスタンス既定の設定で新規起動します。親のproviderセッションは再開しません。子からの再委譲は明示許可したTeamへの一段委譲を除き禁止です。
 
 local-llmとOpenRouterのシェル実行は、現在の会話ID・プラットフォーム・担当の作業場所をxangi CLIへ自動で渡します。`xangi agent run`で会話IDを手動指定する必要はありません。
 
 
 ### 設定画面でチームのリーダーを指定する
 
-設定 → チーム → 作成または編集の「リーダー（任意）」でAgentを選び、保存します。「指定なし（呼び出し元が担当）」が既定です。リーダーと作業メンバーは別のAgentにし、リーダーに選んだAgentはメンバー追加の候補から除外します。既存チームの動作は未指定のまま変わりません。解除して保存すると、次の依頼から呼び出し元が分担・統合を担当します。
+設定 → チーム → 作成または編集の「リーダー（任意）」でAgentを選び、保存します。「指定なし（呼び出し元が担当）」が既定です。リーダーと同じAgentも、独立した子セッションとして作業メンバーに追加できます。既存チームの動作は未指定のまま変わりません。解除して保存すると、次の依頼から呼び出し元が分担・統合を担当します。
 
 リーダー指定済みチームは `xangi team run TEAM_ID --task '依頼内容'` だけで呼べます。呼び出し元がメンバーごとの依頼や `--allow-teams-json` を渡す必要はありません。リーダーは自身のAI設定・指示・Workspaceで動き、そのチームのメンバーだけへ `team run --assignments-json` で作業を渡します。分担、結果の確認、修正依頼、統合はリーダーが担当します。指定なしのチームでは従来どおり全員分の `--assignments-json` が必要です。
 
@@ -2395,7 +2563,7 @@ xangi agent run LEADER_ID --task '調査・実装・レビューを進めて結�
 
 リーダーは `team show` で編成を確認し、`team run` の `--assignments-json` で全員へ具体的な独立作業を渡します。同時に走らせるTeamは1件です。同じ実行IDで `team wait` を繰り返し、作業→レビュー→修正の各結果を取り込んで統合します。リーダーが先に応答を終えた場合も、実行基盤が未完了のTeamを待って結果を渡し、統合を続けさせます。子Teamの完了通知から別のリーダーターンは起動しません。
 
-許可外Team、リーダー自身・親の担当を含むTeam、担当メンバーからの再委譲（defaultへの問い合わせも含む）は拒否します。編成を後から変更した場合も、起動時に循環を再検査します。停止・失敗・共通期限で配下へ停止を伝え、待機担当は起動しません。終了した依頼の委譲権限は再利用できません。必要なら親から新しく依頼します。
+許可外Teamと担当メンバーからの再委譲（defaultへの問い合わせも含む）は拒否します。親やリーダーと同じAgent設定でも別セッションとして起動でき、子へ再委譲権限は渡しません。停止・失敗・共通期限で配下へ停止を伝え、待機担当は起動しません。終了した依頼の委譲権限は再利用できません。必要なら親から新しく依頼します。
 
 同時実行枠は元の会話で共有し、リーダーと配下の担当メンバーを数えます。Teamの集約用実行は追加枠に数えません。`AGENT_MAX_CONCURRENT_REQUESTS` は2以上が必要です。累計メンバー起動数は失敗したバッチも含め、既定64・指定範囲1〜256。共通期限は受付時から既定 `TIMEOUT_MS`（未設定なら60分）、指定範囲1秒〜10時間で、子や追加ラウンドごとにリセットしません。厳密な金額上限やストリーム途中のトークン予算停止は非対応です。これらの制限はxangi経由の依頼に適用し、任意シェルプロセスのサンドボックスにはなりません。
 
@@ -2420,7 +2588,7 @@ Mac配布版の追加設定は `~/Library/Application Support/xangi/config/runti
 
 `runtime.env` に `WEB_CHAT_PORT` がない場合、install/updateまたはサービス起動時に渡された有効な環境変数 `WEB_CHAT_PORT` を同ファイルへ保存します。保存済みの値は上書きせず、以後のサービス再起動も同じポートを使います。配布ディレクトリの `.env` やLaunchAgentファイル自体からの自動移行は行いません。追加設定は `runtime.env` に記入してください。
 
-`doctor` は確認先URLと設定ファイルを表示します。checkoutでは`service start/restart`と同じ対象checkoutの`.env`をdotenv形式で読み、保存値、18888の順でポートを決定します。呼び出し元の`XANGI_ENV_PATH`や`WEB_CHAT_PORT`は診断先へ継承しません。配布版のinstall/updateはサービス起動後に設定を再読込して確認するため、起動時に保存したポートも使用します。
+`doctor` は確認先URLと設定ファイルを表示します。checkoutでは`service start/restart`と同じ対象checkoutの`.env`をdotenv形式で読み、保存値、18888の順でポートを決定します。呼び出し元の`XANGI_ENV_PATH`や`WEB_CHAT_PORT`は診断先へ継承しません。配布版のinstallはサービス起動後に設定を再読込してhealthを確認するため、起動時に保存したポートも使用します。updateはservice起動・health確認を行いません。
 
 初期設定の `xangi.json` が管理するbackend、model（設定済みの場合）、workspace、Web Chat有効化と公開範囲、および配布版のstate保存先は、`runtime.env` より優先します。それ以外の追加設定は `runtime.env` を使います。接続情報は引き続き `config/secrets.json`、会話別設定は `state/settings.json` に保存します。`secrets.json` は既存環境変数に値がない項目を補います。
 
@@ -2454,9 +2622,18 @@ app-server の最終失敗では429、401/403、5xxの区別を表示します�
 - Discord: 質問文と選択肢に続く各回答ボタンからフォームを開き、選択肢の番号または自由入力を送ります。複数選択は番号をカンマ区切りで入力します。全問への回答後に処理を続行します。
 - Slack: 「回答する」で全問のフォームを開きます。選択肢の番号または自由入力を送り、複数選択は番号をカンマ区切りで入力します。フォームをキャンセルすると質問を取り消します。回答後は質問文と回答内容を投稿に残します。未回答で終了した場合は取り消し・期限切れと分かる表示にします。
 
-Discord・Slackはそのターンを依頼した本人だけが回答できます。Webは既存のWebアクセス境界を使用します。回答待ちは最長10分で、既存の実行タイムアウトが先に来れば終了します。回答前の選択はありません。停止・終了・再起動した質問や、別会話の質問には回答できません。質問・回答はメモリ上だけで管理し、プロセス再起動で復元しません。
+Discord・Slackはそのターンを依頼した本人だけが回答できます。Webは既存のWebアクセス境界を使用します。回答期限は `AGENT_USER_INPUT_TIMEOUT_MS` で指定できます（ミリ秒、既定 `600000`＝10分、`1000`〜`86400000`）。例えば `AGENT_USER_INPUT_TIMEOUT_MS=120000` で2分です。不正な値は既定値を使います。設定変更後の再起動が必要で、既存の実行タイムアウトが先に来れば終了します。回答前の選択はありません。停止・終了・再起動した質問や、別会話の質問には回答できません。質問・回答はメモリ上だけで管理し、プロセス再起動で復元しません。
 
 Codexの非同期質問（`request_user_input_async`）も回答フォームへ表示します。回答時に実行中なら同じターンへ渡し、すでにターンが終わっていれば同じ会話で続行します。回答待ちのフォームはターン終了だけでは閉じません。
+
+「設定」の起動時設定にある「質問への回答待ち」で、回答期限・期限切れ時の動作・自動回答文を保存できます。保存後の反映には再起動が必要です。期限切れ時の動作は次の2つです。
+
+- `AGENT_USER_INPUT_TIMEOUT_ACTION=reply`（既定）: 自動回答文をAIへ渡して続行します。
+- `AGENT_USER_INPUT_TIMEOUT_ACTION=stop`: 自動回答文を送らず、作業を停止します。
+
+`AGENT_USER_INPUT_TIMEOUT_MESSAGE` は自由記述の自動回答文です。Web設定では改行を含め4000文字まで入力でき、空欄なら既定文を使います。環境変数へ直接指定するときは、例えば `AGENT_USER_INPUT_TIMEOUT_MESSAGE="今は回答できません。調査結果だけ報告してください。"` と書けます。Web設定が保存する `json:` 形式は、改行・引用符を保持するための内部形式です。
+
+既定文は「ユーザーは今回答できない状況」として、手元の情報から仮定を明示し、許可済みの作業を続けるようAIへ通知します。独自の自動回答文も、利用者本人の回答とは区別して渡します。未回答を選択肢の選択や承認として扱いません。質問フォームのキャンセルや実行の停止は、引き続き明示的な停止として扱います。期限と動作・回答文は質問の受付開始時に固定し、途中では変更しません。
 
 Codexは通常会話の質問対応時にapp-serverへ接続し、`features.default_mode_request_user_input=true` を指定します。ツール実行の承認要求は自動承認しません。質問キャンセル時はCodexのターンを停止します。Discord・Slackでは「停止しました」と表示し、実行中の操作ボタンを取り除きます。Discordの残り時間は本文の到着が止まっていても定期更新します。途中の本文は表示更新待ちの間に届いた分もまとめて反映します。
 
@@ -2472,3 +2649,9 @@ Codexは通常会話の質問対応時にapp-serverへ接続し、`features.defa
 DiscordではAI処理完了後、Webからの本文・入力写真を元チャットへ投稿し、その後に回答・出力ファイルを投稿します。本文の「ユーザー（Web）」「AI：エージェント名」で発言者を区別します。エージェント未選択時は作業ディレクトリ名を使い、Botアカウント名は変更しません。Web利用者の個人名は共有認証から推測しません。AI処理失敗・中断時は完了時配送を行いません。Slackは従来どおり結果だけを投稿します。Webと元チャットでは同じ会話ID、AI文脈、workspace、チャネル設定を使い、同じ実行先への同時入力は二重起動せず拒否します。元チャットが未接続でも既存会話の結果はWebに保存され、AIを再実行せず配送だけを再試行できます。Discordでは元の本文・添付も配送に含みます。外部投稿の成否が不明な場合は自動再投稿しません。新規連携会話の作成にも受付IDを使い、作成応答の欠落で別スレッドを重複作成しないようにします。
 
 再起動後は、受付済みで未開始の処理だけを再開し、実行中だった処理は中断扱いにして自動再実行しません。通常会話の受付・配送記録は`DATA_DIR/conversation-turns`、会話作成記録は`DATA_DIR/conversation-creations`へ保存します。シークレット会話はこれらへ保存しません。ブラウザ側の未確定な送信はsessionStorageへ保持し、同じタブでの再読込に復帰します。無関係なDiscordとSlackの会話を自動で統合する機能ではありません。
+
+### 自動実行の起点と一覧の分類
+
+`POST /api/sessions` は `executionOrigin: "automation"` を指定すると自動実行の起点を保存します。省略時は手動のWeb会話です。`parentAppSessionId` に既存の親会話IDを指定すると、親が自動実行ならその分類を引き継ぎます。子エージェント会話も親の起点を引き継ぎ、本体のWeb予定で新規作成した会話も自動実行になります。既存会話を予定の送信先にしただけでは、その会話全体の起点を書き換えません。
+
+会話一覧とモニターは `executionOrigin` と既存の `scope: "scheduler"` を共通判定します。古い会話のタイトルだけから自動実行とは推測せず、起点を保存していない既存のMail会話はWebに残ります。会話を削除したり、保存済み分類を一括変更したりしません。モニターの完了期間や状態表示は、種類の分類とは別の条件です。

@@ -1,16 +1,21 @@
+import { AgentAvatarSettings } from './AgentAvatar';
+import { AgentPetSettings } from './AgentPet';
+import { AgentConnectionSettings } from './AgentConnectionSettings';
 import {
   CatalogCreateButton,
   CatalogRow,
   CatalogFormActions,
   useCatalogFormFocus,
 } from './CatalogControls';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { requestJson } from './api';
 import { jsonInit } from './chatPresentation';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CatalogFilter } from './CatalogFilter';
 
 interface Agent {
+  avatarUrl?: string;
+  petPortraitUrl?: string;
   workChannel?: { platform: string; channelId: string } | null;
   role?: string;
   id: string;
@@ -48,10 +53,12 @@ interface ModelDiscoveryResponse {
 
 export function AgentSettings({
   workspaces,
+  workspacesLoading,
   defaultAI,
   onDefaultAISaved,
 }: {
   workspaces: RegisteredWorkspace[];
+  workspacesLoading: boolean;
   defaultAI?: {
     enabled: boolean;
     value: { backend: string; model?: string; effort?: string };
@@ -60,6 +67,7 @@ export function AgentSettings({
   onDefaultAISaved?: () => Promise<void>;
 }) {
   const formRef = useCatalogFormFocus();
+  const requestedAgentId = useRef(new URLSearchParams(window.location.search).get('agent'));
   const [channels, setChannels] = useState<
     Array<{ platform: string; id: string; name: string; group?: string }>
   >([]);
@@ -79,6 +87,7 @@ export function AgentSettings({
   const [notice, setNotice] = useState('');
   const [agentToDelete, setAgentToDelete] = useState<string>();
   const [deletingAgent, setDeletingAgent] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [catalogQuery, setCatalogQuery] = useState('');
   const catalogVisible = (agent: Agent) =>
     `${agent.name} ${agent.role || ''}`
@@ -100,21 +109,37 @@ export function AgentSettings({
   const [loadingAgentModels, setLoadingAgentModels] = useState(false);
   const [savingAgent, setSavingAgent] = useState(false);
 
+  const channelAgentId = agentFormOpen ? editingAgentId : undefined;
   useEffect(() => {
+    let cancelled = false;
+    setChannels([]);
+    setChannelNotice('');
     for (const platform of ['discord', 'slack']) {
+      const query = new URLSearchParams({ platform });
+      if (channelAgentId) query.set('agentId', channelAgentId);
       void requestJson<{
         channels: Array<{ id: string; name: string; group?: string }>;
         message?: string;
-      }>(`/api/runtime-settings/channels?platform=${platform}`)
+      }>(`/api/runtime-settings/channels?${query}`)
         .then((r) => {
+          if (cancelled) return;
           setChannels((previous) => [
             ...previous.filter((c) => c.platform !== platform),
             ...r.channels.map((c) => ({ ...c, platform })),
           ]);
-          if (r.message) setChannelNotice(r.message);
+          if (r.message)
+            setChannelNotice((previous) => [previous, r.message].filter(Boolean).join(' / '));
         })
-        .catch((e) => setChannelNotice(String(e)));
+        .catch((e) => {
+          if (!cancelled) setChannelNotice(String(e));
+        });
     }
+    return () => {
+      cancelled = true;
+    };
+  }, [channelAgentId]);
+
+  useEffect(() => {
     void Promise.all([
       requestJson<{ agents: Agent[] }>('/api/agents').then((result) => setAgents(result.agents)),
       requestJson<{ allowedBackends: string[] }>('/api/config').then(setConfig),
@@ -159,6 +184,7 @@ export function AgentSettings({
     };
   }, [agentBackend, agentFormOpen]);
   function openNewAgentForm() {
+    requestedAgentId.current = null;
     setNotice('');
     setEditingAgentId(undefined);
     setAgentName('');
@@ -172,22 +198,32 @@ export function AgentSettings({
     setAgentFormOpen(true);
   }
 
-  function openAgentEditor(agent: Agent) {
-    if (!agent) return;
-    setNotice('');
-    setEditingAgentId(agent.id);
-    setChannelTarget('');
-    setAgentName(agent.name);
-    setAgentPrompt(agent.prompt);
-    const ai = agent.id === 'xangi:default' ? defaultAI?.value : agent;
-    setAgentBackend(ai?.backend || '');
-    setAgentModel(ai?.model || '');
-    setAgentEffort(ai?.effort || '');
-    setAgentWorkspaceId(agent.workspaceId || 'default');
-    setAgentLlmMode(agent.localLlmMode || '');
-    setAgentReasoning(agent.localLlmReasoningEffort || '');
-    setAgentFormOpen(true);
-  }
+  const openAgentEditor = useCallback(
+    (agent: Agent) => {
+      if (!agent) return;
+      requestedAgentId.current = null;
+      setNotice('');
+      setEditingAgentId(agent.id);
+      setChannelTarget('');
+      setAgentName(agent.name);
+      setAgentPrompt(agent.prompt);
+      const ai = agent.id === 'xangi:default' ? defaultAI?.value : agent;
+      setAgentBackend(ai?.backend || '');
+      setAgentModel(ai?.model || '');
+      setAgentEffort(ai?.effort || '');
+      setAgentWorkspaceId(agent.workspaceId || 'default');
+      setAgentLlmMode(agent.localLlmMode || '');
+      setAgentReasoning(agent.localLlmReasoningEffort || '');
+      setAgentFormOpen(true);
+    },
+    [defaultAI?.value]
+  );
+
+  useEffect(() => {
+    if (workspacesLoading || !requestedAgentId.current) return;
+    const target = agents.find((agent) => agent.id === requestedAgentId.current);
+    if (target) openAgentEditor(target);
+  }, [agents, openAgentEditor, workspacesLoading]);
 
   async function changeWorkChannel(action: 'set' | 'reset') {
     if (!editingAgentId || savingChannel) return;
@@ -403,6 +439,34 @@ export function AgentSettings({
                   required
                 />
               </label>
+              {editingAgentId && (
+                <AgentAvatarSettings
+                  key={`avatar:${editingAgentId}`}
+                  agentId={editingAgentId}
+                  name={agentName}
+                  url={agents.find((agent) => agent.id === editingAgentId)?.avatarUrl}
+                  petPortraitUrl={
+                    agents.find((agent) => agent.id === editingAgentId)?.petPortraitUrl
+                  }
+                  onSaved={(avatarUrl) =>
+                    setAgents((current) =>
+                      current.map((agent) =>
+                        agent.id === editingAgentId ? { ...agent, avatarUrl } : agent
+                      )
+                    )
+                  }
+                />
+              )}
+              {editingAgentId && (
+                <AgentPetSettings
+                  key={editingAgentId}
+                  agentId={editingAgentId}
+                  workspaceChanged={
+                    agentWorkspaceId !==
+                    (agents.find((agent) => agent.id === editingAgentId)?.workspaceId || 'default')
+                  }
+                />
+              )}
               {!editingDefault && (
                 <label>
                   <span>基本指示</span>
@@ -612,6 +676,9 @@ export function AgentSettings({
               onCancel={() => setAgentFormOpen(false)}
             />
           </form>
+          {editingAgentId && (
+            <AgentConnectionSettings key={editingAgentId} agentId={editingAgentId} />
+          )}
         </>
       ) : (
         <nav className="project-view-list" aria-label="エージェント一覧">
@@ -621,7 +688,14 @@ export function AgentSettings({
               name={agent.name}
               disabled={agent.id === 'xangi:default' && !defaultAI}
               onEdit={() => openAgentEditor(agent)}
-              onDelete={agent.id === 'xangi:default' ? undefined : () => setAgentToDelete(agent.id)}
+              onDelete={
+                agent.id === 'xangi:default'
+                  ? undefined
+                  : () => {
+                      setDeleteError('');
+                      setAgentToDelete(agent.id);
+                    }
+              }
             >
               {agent.id === 'xangi:default' && <small>既定</small>}
               <small>
@@ -641,23 +715,28 @@ export function AgentSettings({
         confirmLabel="削除"
         busyLabel="削除中…"
         busy={deletingAgent}
+        error={deleteError}
         variant="danger"
         onCancel={() => {
-          if (!deletingAgent) setAgentToDelete(undefined);
+          if (!deletingAgent) {
+            setAgentToDelete(undefined);
+            setDeleteError('');
+          }
         }}
         onConfirm={() => {
           if (!agentToDelete || deletingAgent) return;
           setDeletingAgent(true);
+          setDeleteError('');
           void requestJson(`/api/agents/${encodeURIComponent(agentToDelete)}`, { method: 'DELETE' })
-            .then(async () => {
-              setAgents((await requestJson<{ agents: Agent[] }>('/api/agents')).agents);
+            .then(() => {
+              setAgents((previous) => previous.filter((agent) => agent.id !== agentToDelete));
               setAgentFormOpen(false);
               setNotice('');
+              setAgentToDelete(undefined);
             })
-            .catch((e) => setNotice(e.message))
+            .catch((e) => setDeleteError(e instanceof Error ? e.message : String(e)))
             .finally(() => {
               setDeletingAgent(false);
-              setAgentToDelete(undefined);
             });
         }}
       />

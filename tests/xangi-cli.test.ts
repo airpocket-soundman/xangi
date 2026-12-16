@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -185,6 +186,10 @@ fi
 if [ "$1" = "describe" ]; then
   exit "\${PM2_DESCRIBE_EXIT:-0}"
 fi
+if [ "$1" = "pid" ]; then
+  echo "\${PM2_PID:-0}"
+  exit 0
+fi
 if [ "$1" = "startup" ]; then
   if [ -n "$PM2_STARTUP_OUTPUT" ]; then
     echo "$PM2_STARTUP_OUTPUT"
@@ -276,7 +281,52 @@ exit 0
   ])('shows extension help without contacting the runtime for %s %s', async (...args) => {
     const stdout = await runCliInProcess(args, { XANGI_TOOL_SERVER: serverUrl });
     expect(stdout).toContain('xangi extension <start|stop|restart> --all');
+    expect(stdout).toContain('xangi extension create');
     expect(requests).toHaveLength(0);
+  });
+
+  it('loads the extension development prompt without reading the registry or contacting the host', async () => {
+    const stdout = await runCliInProcess(['extension', 'create'], {
+      XANGI_TOOL_SERVER: serverUrl,
+      XANGI_EXTENSIONS_FILE: '/missing-fixture-directory/extensions.json',
+    });
+    expect(stdout).toContain('Template publication target:');
+    expect(stdout).toContain('ui,device,ai');
+    expect(stdout).toContain("Continue the user's current request");
+    expect(requests).toHaveLength(0);
+  });
+
+  it('shows create-specific help and rejects file creation arguments', async () => {
+    expect(await runCliInProcess(['extension', 'create', '--help'])).toContain(
+      'does not create files'
+    );
+    await expect(
+      runCliInProcess(['extension', 'create', '--output', '/fixture-target'])
+    ).rejects.toThrow('only prints guidance');
+    await expect(runCliInProcess(['extension', 'create', 'fixture-name'])).rejects.toThrow(
+      'only prints guidance'
+    );
+    expect(requests).toHaveLength(0);
+  });
+
+  it('does not initialize managed settings when printing the development guide', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'extension-create-readonly-'));
+    try {
+      const stdout = await runCliInProcess(['extension', 'create'], {
+        XANGI_SKIP_ENV_FILE: 'false',
+        XANGI_INSTALLATION_KIND: 'managed',
+        XDG_CONFIG_HOME: join(root, 'configuration'),
+        XDG_STATE_HOME: join(root, 'state'),
+        XANGI_EXTENSIONS_FILE: join(root, 'registry', 'extensions.json'),
+      });
+      expect(stdout).toContain('Template publication target:');
+      expect(() => readFileSync(join(root, 'registry', 'extensions.json'))).toThrow();
+      expect(() => readFileSync(join(root, 'configuration', 'xangi', 'config.json'))).toThrow();
+      expect(readdirSync(root)).toEqual([]);
+      expect(requests).toHaveLength(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each(['start', 'stop', 'restart'])(
@@ -334,7 +384,9 @@ exit 0
       const stdout = await runCliInProcess(['update', ...updateArgs]);
       expect(stdout).toContain('Usage:');
       expect(stdout).toContain('xangi update --managed');
-      expect(stdout).toContain('service is not restarted automatically');
+      expect(stdout).toContain('Runs synchronously without an OS job');
+      expect(stdout).toContain('run xangi restart separately');
+      expect(stdout).not.toContain('--wait');
     }
   );
 
@@ -524,6 +576,33 @@ exit 0
     expect(log).toContain('delete xangi-prod');
     expect(log).toContain('start ecosystem.config.cjs --only xangi-prod');
   });
+
+  it.each(['start', 'restart'])(
+    'refuses service %s of a real caller ancestor before PM2 deletion',
+    async (action) => {
+      const fakePm2 = createFakePm2({ PM2_PID: String(process.pid) });
+      const xangiDir = mkdtempSync(join(tmpdir(), 'xangi-self-service-'));
+      try {
+        writeFileSync(
+          join(xangiDir, '.env'),
+          'XANGI_PROCESS_NAME=test\nXANGI_SETUP_CONFIG_PATH=\nXANGI_SETUP_STATE_DIR=\n'
+        );
+        writeFileSync(join(xangiDir, 'ecosystem.config.cjs'), 'module.exports = { apps: [] };\n');
+        const result = await runCli(['service', action, '--dir', xangiDir], {
+          PATH: `${fakePm2.dir}:${process.env.PATH || ''}`,
+        });
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain('ancestor');
+        const log = readFileSync(fakePm2.logFile, 'utf8');
+        expect(log).toContain('pid test');
+        expect(log).not.toContain('delete test');
+        expect(log).not.toContain('start ecosystem.config.cjs');
+      } finally {
+        rmSync(xangiDir, { recursive: true, force: true });
+        rmSync(fakePm2.dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('selects an explicit checkout before loading the caller env or managed configuration', async () => {
     const fakePm2 = createFakePm2();
@@ -788,7 +867,7 @@ exit 0
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('session: sess-1');
     expect(result.stdout).toContain('assistant reply');
-    expect(requests.find(r => r.url?.startsWith('/api/messages'))?.url).toContain('after=100');
+    expect(requests.find((r) => r.url?.startsWith('/api/messages'))?.url).toContain('after=100');
     const prompt = requests.find((r) => r.url === '/api/prompt');
     expect(prompt?.body).toEqual({ text: 'hello', provider: 'codex', sessionId: 'sess-1' });
   });

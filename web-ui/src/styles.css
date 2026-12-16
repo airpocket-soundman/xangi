@@ -1,5 +1,18 @@
 /* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4 */
 :root {
+  /* xangi filer typography: UI, secondary, counts, headings, reading, code. */
+  --xangi-font-ui: 13px;
+  --xangi-font-caption: 12px;
+  --xangi-font-micro: 11px;
+  --xangi-font-heading: 18px;
+  --xangi-font-section: 16px;
+  --xangi-font-reading: 16px;
+  --xangi-font-code: 13px;
+  --xangi-font-metric: 24px;
+  --xangi-font-family: system-ui, sans-serif;
+  --xangi-font-reading-family:
+    Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans JP', sans-serif;
+
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -25,14 +38,7 @@
   --active: rgb(55 53 47 / 12%);
   color: var(--ink);
   background: var(--surface-muted);
-  font-family:
-    Inter,
-    ui-sans-serif,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    'Noto Sans JP',
-    sans-serif;
+  font-family: var(--xangi-font-family);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -127,7 +133,7 @@ textarea:focus-visible {
 .confirm-dialog h2,
 .session-project-dialog h2 {
   margin: 0 0 10px;
-  font-size: 18px;
+  font-size: var(--xangi-font-heading);
   line-height: 1.35;
 }
 
@@ -145,7 +151,7 @@ textarea:focus-visible {
   gap: 8px;
   margin-top: 16px;
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .confirm-dialog-field input {
@@ -212,7 +218,7 @@ textarea:focus-visible {
   display: grid;
   gap: 6px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
 }
 
@@ -228,7 +234,7 @@ textarea:focus-visible {
 
 .session-project-dialog-body small {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 400;
   line-height: 1.5;
 }
@@ -266,12 +272,41 @@ textarea:focus-visible {
 
 .app-shell {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: var(--chat-sidebar-width, 300px) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
   transition: grid-template-columns 160ms ease;
+}
+
+/* Overlay the boundary so the handle does not consume chat space. */
+.chat-sidebar-resizer {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: end;
+  width: 10px;
+  transform: translateX(50%);
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  outline-offset: -3px;
+}
+.chat-sidebar-resizer:hover,
+.chat-sidebar-resizer:focus-visible,
+.sidebar-resizing .chat-sidebar-resizer {
+  background: var(--accent-tint);
+}
+.chat-sidebar-resizer:focus-visible {
+  outline: 2px solid var(--accent-ink);
+}
+.app-shell.sidebar-resizing {
+  transition: none;
+  cursor: col-resize;
+  user-select: none;
+}
+.app-shell.sidebar-resizing * {
+  cursor: col-resize !important;
 }
 
 .app-shell.sidebar-collapsed {
@@ -344,7 +379,7 @@ textarea:focus-visible {
 
 .brand {
   color: var(--ink);
-  font-size: 18px;
+  font-size: var(--xangi-font-heading);
   font-weight: 750;
   text-decoration: none;
 }
@@ -373,7 +408,7 @@ textarea:focus-visible {
 .load-more,
 .resume-bar button,
 .command-run {
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .button {
@@ -406,7 +441,7 @@ button:disabled {
   outline: 0;
   background: var(--surface);
   padding: 7px 9px;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .sidebar-actions {
@@ -420,7 +455,7 @@ button:disabled {
   padding-inline: 10px;
   color: var(--accent-ink);
   background: var(--accent-tint);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   white-space: nowrap;
 }
 
@@ -486,7 +521,7 @@ button:disabled {
   min-height: 36px;
   padding: 6px 0;
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .project-view-new {
@@ -574,7 +609,7 @@ button:disabled {
 
 .project-view-copy small {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .project-view-edit {
@@ -582,7 +617,7 @@ button:disabled {
   border-radius: 5px !important;
   padding: 6px 8px;
   color: var(--ink-muted) !important;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .project-view-edit:hover {
@@ -597,7 +632,7 @@ button:disabled {
 
 .project-form label > span {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 650;
 }
 
@@ -616,7 +651,7 @@ button:disabled {
 }
 
 .project-form button {
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .catalog-filter input[type='search'],
@@ -645,20 +680,20 @@ button:disabled {
 .project-model-settings legend {
   padding: 0 5px;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
 }
 
 .project-model-status {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   line-height: 1.45;
 }
 
 .project-empty {
   margin: 0;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   line-height: 1.45;
 }
 
@@ -695,7 +730,7 @@ button:disabled {
 .project-form p {
   margin: 0;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   line-height: 1.45;
 }
 
@@ -754,13 +789,13 @@ button:disabled {
 }
 
 .workspace-manager-heading h2 {
-  font-size: 18px;
+  font-size: var(--xangi-font-section);
 }
 
 .workspace-manager-heading p {
   margin-top: 4px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .workspace-register-form {
@@ -779,7 +814,7 @@ button:disabled {
 
 .workspace-register-form label > span {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 650;
 }
 
@@ -808,12 +843,19 @@ button:disabled {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 16px;
-  margin-top: 16px;
+  gap: 4px 16px;
+  margin-top: 12px;
 }
 
-.settings-card[id] {
-  scroll-margin-top: 80px;
+.settings-section-links a {
+  padding-block: 4px;
+  color: var(--accent-ink);
+}
+
+.settings-card[id],
+.settings-startup-section,
+#agents > .project-form {
+  scroll-margin-top: 12px;
 }
 
 .project-view-header-actions a {
@@ -863,13 +905,13 @@ button:disabled {
 
 .directory-picker h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--xangi-font-heading);
 }
 
 .directory-picker p,
 .directory-picker-path label {
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .directory-picker-path {
@@ -962,13 +1004,13 @@ button:disabled {
 }
 
 .workspace-manager-copy strong {
-  font-size: 14px;
+  font-size: var(--xangi-font-ui);
   font-weight: 550;
 }
 
 .workspace-manager-copy small {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .workspace-unregister:not(:disabled) {
@@ -1003,7 +1045,7 @@ button:disabled {
 .session-group h2 {
   margin: 14px 8px 5px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 500;
 }
 
@@ -1073,7 +1115,7 @@ button:disabled {
 
 .session-copy strong {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1090,7 +1132,7 @@ button:disabled {
   justify-content: space-between;
   gap: 6px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .session-copy small > span:first-child {
@@ -1112,6 +1154,14 @@ button:disabled {
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.session-actions-trigger,
+.session-action-label {
+  display: none;
+}
+.session-action-menu {
+  min-width: 0;
 }
 
 .session-actions {
@@ -1174,7 +1224,7 @@ button:disabled {
 .sidebar-links a {
   color: var(--ink-muted);
   padding: 7px 8px;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   text-decoration: none;
 }
 
@@ -1278,7 +1328,7 @@ button:disabled {
 
 .workspace-file-controls select,
 .workspace-file-controls button {
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 400;
 }
 
@@ -1323,7 +1373,7 @@ button:disabled {
   border-radius: 10px;
   color: var(--accent-ink);
   background: var(--surface);
-  font-size: 20px;
+  font-size: var(--xangi-font-heading);
   line-height: 1;
 }
 
@@ -1427,7 +1477,7 @@ button:disabled {
   gap: 8px;
   border-radius: 6px;
   padding: 7px 8px;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   text-align: left;
 }
 
@@ -1478,36 +1528,25 @@ button:disabled {
 
 .settings-header {
   border-bottom: 1px solid var(--hairline);
-  padding-bottom: 24px;
-}
-
-.settings-kicker {
-  margin: 0 0 8px;
-  color: var(--accent-ink);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  padding-bottom: 16px;
 }
 
 .settings-header h1 {
   margin: 0;
-  font-size: clamp(26px, 4vw, 36px);
+  font-size: var(--xangi-font-heading);
   font-weight: 720;
   line-height: 1.12;
-}
-
-.settings-header p:not(.settings-kicker) {
-  margin: 10px 0 0;
-  color: var(--ink-secondary);
-  font-size: 14px;
-  line-height: 1.7;
 }
 
 .settings-sections {
   display: grid;
   gap: 16px;
   margin-top: 24px;
+}
+
+.settings-startup-section {
+  display: grid;
+  gap: 16px;
 }
 
 .settings-card {
@@ -1549,9 +1588,11 @@ details.settings-card[open] > summary::before {
   transform: rotate(-90deg);
 }
 
-.settings-card-heading h2 {
+.settings-card-heading h2,
+.settings-card-heading h3,
+.settings-startup-section > h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--xangi-font-section);
   line-height: 1.4;
 }
 
@@ -1560,7 +1601,7 @@ details.settings-card[open] > summary::before {
 .settings-startup > p {
   margin: 6px 0 0;
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   line-height: 1.6;
 }
 
@@ -1570,7 +1611,7 @@ details.settings-card[open] > summary::before {
   padding: 4px 8px;
   color: var(--ink-secondary);
   background: var(--surface-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -1593,7 +1634,7 @@ details.settings-card[open] > summary::before {
   min-width: 0;
   gap: 7px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
 }
 
@@ -1628,7 +1669,7 @@ details.settings-card[open] > summary::before {
   padding: 9px 16px;
   color: var(--surface);
   background: var(--accent);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -1659,7 +1700,7 @@ details.settings-card[open] > summary::before {
 
 .settings-row label {
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--xangi-font-ui);
   font-weight: 680;
 }
 
@@ -1667,7 +1708,7 @@ details.settings-card[open] > summary::before {
   display: block;
   margin-top: 5px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   line-height: 1.5;
 }
 
@@ -1687,7 +1728,7 @@ details.settings-card[open] > summary::before {
   gap: 12px;
   margin-top: 8px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .settings-channel-status button {
@@ -1724,7 +1765,7 @@ details.settings-card[open] > summary::before {
   min-width: 0;
   gap: 7px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
 }
 
@@ -1737,12 +1778,12 @@ details.settings-card[open] > summary::before {
 
 .settings-runtime-grid .settings-apply-badge {
   padding: 2px 6px;
-  font-size: 9px;
+  font-size: var(--xangi-font-micro);
 }
 
 .settings-runtime-grid small {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
   font-weight: 500;
 }
 
@@ -1751,6 +1792,7 @@ details.settings-card[open] > summary::before {
 .settings-runtime-grid input,
 .settings-runtime-grid select,
 .settings-startup-control input,
+.settings-startup-control textarea,
 .settings-startup-control select {
   width: 100%;
   min-width: 0;
@@ -1807,7 +1849,7 @@ details.settings-card[open] > summary::before {
   padding: 4px 8px;
   color: var(--accent-ink);
   background: var(--surface);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
   font-weight: 700;
   cursor: pointer;
 }
@@ -1829,14 +1871,14 @@ details.settings-card[open] > summary::before {
 
 .settings-auth-status strong {
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .settings-auth-status small {
   overflow: hidden;
   margin-top: 3px;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1847,7 +1889,7 @@ details.settings-card[open] > summary::before {
   padding: 4px 8px;
   color: var(--ink-secondary);
   background: var(--surface);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -1865,14 +1907,14 @@ details.settings-card[open] > summary::before {
 
 .settings-connection-groups h3 {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .settings-secret-row {
   border-top: 1px solid var(--hairline);
   padding: 12px 0;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .settings-secret-label {
@@ -1885,7 +1927,7 @@ details.settings-card[open] > summary::before {
 
 .settings-secret-row strong {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .settings-secret-row strong.configured {
@@ -1907,7 +1949,7 @@ details.settings-card[open] > summary::before {
   padding: 7px 9px;
   color: var(--ink);
   background: var(--surface-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .settings-secret-control button {
@@ -1917,7 +1959,7 @@ details.settings-card[open] > summary::before {
   padding: 7px 11px;
   color: var(--ink-secondary);
   background: var(--surface);
-  font-size: 12px;
+  font-size: var(--xangi-font-ui);
   font-weight: 650;
   cursor: pointer;
 }
@@ -1948,26 +1990,35 @@ details.settings-card[open] > summary::before {
 
 .settings-startup-row label {
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 680;
 }
 
 .settings-startup-row p {
   margin: 4px 0;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   line-height: 1.5;
 }
 
 .settings-startup-row code {
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: var(--xangi-font-code);
 }
 
 .settings-startup-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+}
+
+.settings-startup-control textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.settings-startup-control textarea + button {
+  align-self: start;
 }
 
 .settings-startup-control button {
@@ -1977,7 +2028,7 @@ details.settings-card[open] > summary::before {
   padding: 8px 12px;
   color: var(--ink-secondary);
   background: var(--surface);
-  font-size: 12px;
+  font-size: var(--xangi-font-ui);
   font-weight: 650;
   cursor: pointer;
 }
@@ -1993,7 +2044,7 @@ details.settings-card[open] > summary::before {
   padding: 10px 12px;
   color: var(--ink-secondary);
   background: var(--surface);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .settings-status.error {
@@ -2056,40 +2107,19 @@ details.settings-card[open] > summary::before {
 .extensions-header {
   display: flex;
   min-width: 0;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 24px;
+  gap: 12px;
   border-bottom: 1px solid var(--hairline);
-  padding-bottom: 24px;
-}
-
-.extensions-header > div {
-  min-width: 0;
-}
-
-.extensions-kicker {
-  margin: 0 0 8px;
-  color: var(--accent-ink);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  padding-bottom: 12px;
 }
 
 .extensions-header h1 {
   margin: 0;
-  font-size: clamp(26px, 4vw, 36px);
+  font-size: var(--xangi-font-heading);
   font-weight: 720;
   line-height: 1.12;
   overflow-wrap: anywhere;
-}
-
-.extensions-header p:not(.extensions-kicker) {
-  max-width: 620px;
-  margin: 10px 0 0;
-  color: var(--ink-secondary);
-  font-size: 14px;
-  line-height: 1.7;
 }
 
 .extensions-refresh,
@@ -2101,7 +2131,7 @@ details.settings-card[open] > summary::before {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 9px 16px;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -2121,27 +2151,57 @@ details.settings-card[open] > summary::before {
 }
 
 .extension-repository {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 1.2fr);
-  gap: 28px;
-  margin-top: 24px;
+  margin-top: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 22px;
+  padding-inline: 14px;
   background: var(--surface);
 }
 
-.extension-repository h2 {
+.extension-repository > summary,
+.schedule-create > summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+
+.extension-repository > summary h2,
+.schedule-create > summary h2 {
+  display: inline;
   margin: 0;
-  font-size: 17px;
+  font-size: var(--xangi-font-section);
   line-height: 1.4;
 }
 
+.extension-community {
+  padding-bottom: 14px;
+}
+
+.extension-community .extension-title-row h3 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--xangi-font-section);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.extension-community .extension-description {
+  overflow-wrap: anywhere;
+}
+
+.extension-community .extension-meta dt {
+  flex-shrink: 0;
+}
+
 .extension-repository p {
-  margin: 7px 0 0;
+  margin: 0 0 10px;
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   line-height: 1.6;
+}
+
+.extension-repository form {
+  padding-bottom: 14px;
 }
 
 .extension-repository form,
@@ -2153,7 +2213,7 @@ details.settings-card[open] > summary::before {
   display: block;
   margin-bottom: 7px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
 }
 
@@ -2247,7 +2307,7 @@ details.settings-card[open] > summary::before {
 
 .extensions-notice,
 .extensions-empty {
-  margin-top: 24px;
+  margin-top: 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 18px;
@@ -2266,20 +2326,20 @@ details.settings-card[open] > summary::before {
 
 .extensions-empty h2 {
   margin: 0 0 6px;
-  font-size: 16px;
+  font-size: var(--xangi-font-section);
 }
 
 .extensions-empty p {
   margin: 0;
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   line-height: 1.6;
 }
 
 .extension-list {
   display: grid;
   gap: 12px;
-  margin-top: 24px;
+  margin-top: 12px;
 }
 
 .extension-row {
@@ -2309,7 +2369,7 @@ details.settings-card[open] > summary::before {
 .extension-title-row h2 {
   min-width: 0;
   margin: 0;
-  font-size: 18px;
+  font-size: var(--xangi-font-section);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -2320,7 +2380,7 @@ details.settings-card[open] > summary::before {
   padding: 4px 8px;
   color: var(--ink-muted);
   background: var(--surface-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 650;
   white-space: nowrap;
 }
@@ -2334,7 +2394,7 @@ details.settings-card[open] > summary::before {
 .extension-description {
   margin: 8px 0 0;
   color: var(--ink-secondary);
-  font-size: 14px;
+  font-size: var(--xangi-font-ui);
   line-height: 1.6;
 }
 
@@ -2350,7 +2410,7 @@ details.settings-card[open] > summary::before {
   display: flex;
   min-width: 0;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .extension-meta dt {
@@ -2375,7 +2435,7 @@ details.settings-card[open] > summary::before {
   border-top: 1px solid var(--hairline);
   padding-top: 14px;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .extension-permissions > span {
@@ -2392,33 +2452,17 @@ details.settings-card[open] > summary::before {
 .extension-detail {
   margin: 12px 0 0;
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {
   .extensions-content {
-    padding: 24px 14px max(36px, var(--safe-bottom));
-  }
-
-  .extensions-header {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 16px;
-  }
-
-  .extensions-refresh {
-    align-self: flex-start;
+    padding: 16px 14px max(36px, var(--safe-bottom));
   }
 
   .extension-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
-    padding: 18px;
-  }
-
-  .extension-repository {
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;
     padding: 18px;
@@ -2451,7 +2495,7 @@ details.settings-card[open] > summary::before {
   padding: 5px 9px;
   color: var(--ink-muted);
   background: var(--surface);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   white-space: nowrap;
 }
 
@@ -2513,7 +2557,7 @@ details.settings-card[open] > summary::before {
   align-items: center;
   min-width: 0;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   color: var(--ink-secondary);
 }
 
@@ -2531,7 +2575,7 @@ details.settings-card[open] > summary::before {
   min-width: 0;
   min-height: 34px;
   padding: 4px 28px 4px 8px;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 600;
 }
 
@@ -2547,7 +2591,7 @@ details.settings-card[open] > summary::before {
 
 .workspace-display-options {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .workspace-display-options summary {
@@ -2612,7 +2656,7 @@ details.settings-card[open] > summary::before {
   color: var(--ink-secondary);
   background: transparent;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .workspace-breadcrumbs button:hover {
@@ -2633,7 +2677,7 @@ details.settings-card[open] > summary::before {
 }
 
 .workspace-file-controls label {
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   color: var(--ink-secondary);
 }
 
@@ -2641,11 +2685,29 @@ details.settings-card[open] > summary::before {
 .workspace-file-controls button {
   min-height: 34px;
   padding: 4px 8px;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 .workspace-file-controls button {
   cursor: pointer;
+}
+
+.workspace-markdown-preferences {
+  grid-column: 1 / -1;
+}
+
+.workspace-file-controls .workspace-markdown-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.workspace-markdown-preferences p {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: var(--xangi-font-caption);
 }
 
 .workspace-file-list {
@@ -2685,7 +2747,7 @@ details.settings-card[open] > summary::before {
 .workspace-link-target {
   overflow-wrap: anywhere;
   color: var(--ink-subtle);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
 }
 
 .workspace-file-icon {
@@ -2707,7 +2769,7 @@ details.settings-card[open] > summary::before {
 .workspace-file-name {
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2715,21 +2777,21 @@ details.settings-card[open] > summary::before {
 .workspace-file-tags {
   overflow: hidden;
   color: var(--accent-ink);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .workspace-file-size {
   color: var(--ink-subtle);
-  font-size: 10px;
+  font-size: var(--xangi-font-micro);
   white-space: nowrap;
 }
 
 .workspace-file-empty {
   margin: 16px 8px;
   color: var(--ink-subtle);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   line-height: 1.5;
 }
 
@@ -2785,14 +2847,14 @@ details.settings-card[open] > summary::before {
 
 .workspace-editor-file strong {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--xangi-font-code);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .workspace-editor-file small {
   color: var(--ink-subtle);
-  font-size: 10px;
+  font-size: var(--xangi-font-code);
 }
 
 .workspace-editor-actions,
@@ -2809,7 +2871,7 @@ details.settings-card[open] > summary::before {
 .workspace-editor-actions .button,
 .workspace-editor-tabs button,
 .workspace-line-numbers-option {
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   font-weight: 500;
 }
 
@@ -2871,7 +2933,7 @@ details.settings-card[open] > summary::before {
   padding: 8px 14px;
   color: #8a2929;
   background: #fff4f4;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   line-height: 1.45;
 }
 
@@ -2913,7 +2975,7 @@ details.settings-card[open] > summary::before {
 .workspace-editor,
 .workspace-line-numbers {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-  font-size: 13px;
+  font-size: var(--xangi-font-code);
   line-height: 1.65;
 }
 
@@ -2938,7 +3000,7 @@ details.settings-card[open] > summary::before {
   overflow: auto;
   padding: 34px clamp(24px, 6vw, 88px) 64px;
   color: var(--ink);
-  font-size: 16px;
+  font-size: var(--xangi-font-reading);
   line-height: 1.75;
 }
 
@@ -2949,21 +3011,21 @@ details.settings-card[open] > summary::before {
 
 .workspace-markdown-preview h1 {
   margin: 0 0 28px;
-  font-size: 30px;
+  font-size: var(--xangi-font-metric);
   line-height: 1.25;
   letter-spacing: -0.6px;
 }
 
 .workspace-markdown-preview h2 {
   margin: 36px 0 12px;
-  font-size: 24px;
+  font-size: var(--xangi-font-heading);
   line-height: 1.35;
   letter-spacing: -0.35px;
 }
 
 .workspace-markdown-preview h3 {
   margin: 28px 0 10px;
-  font-size: 19px;
+  font-size: var(--xangi-font-section);
   line-height: 1.45;
 }
 
@@ -2987,7 +3049,7 @@ details.settings-card[open] > summary::before {
 
 .workspace-markdown-preview table {
   width: 100%;
-  font-size: 14px;
+  font-size: var(--xangi-font-reading);
   line-height: 1.5;
 }
 
@@ -3026,18 +3088,18 @@ details.settings-card[open] > summary::before {
 }
 
 .workspace-editor-empty > span {
-  font-size: 28px;
+  font-size: var(--xangi-font-code);
 }
 
 .workspace-editor-empty h2 {
   margin: 8px 0 3px;
   color: var(--ink-secondary);
-  font-size: 16px;
+  font-size: var(--xangi-font-reading);
 }
 
 .workspace-editor-empty p {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--xangi-font-code);
 }
 
 .panes-toolbar {
@@ -3050,14 +3112,14 @@ details.settings-card[open] > summary::before {
 
 .pane-count {
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .add-pane {
   margin-left: auto;
   border-color: var(--border);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .notice,
@@ -3065,7 +3127,7 @@ details.settings-card[open] > summary::before {
   color: #9f2f2f;
   background: #fdebec;
   padding: 7px 12px;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .upload-progress {
@@ -3075,7 +3137,7 @@ details.settings-card[open] > summary::before {
   padding: 9px 12px;
   color: var(--ink-secondary);
   background: var(--surface-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .upload-progress-label {
@@ -3158,7 +3220,7 @@ details.settings-card[open] > summary::before {
   min-width: 0;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto auto auto auto;
+  grid-template-rows: auto minmax(0, 1fr);
   overflow: hidden;
   background: var(--surface);
 }
@@ -3172,7 +3234,7 @@ details.settings-card[open] > summary::before {
   overflow: auto;
   padding: 6px 10px;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   overflow-wrap: anywhere;
 }
 
@@ -3190,6 +3252,11 @@ details.settings-card[open] > summary::before {
   padding: 5px 9px;
 }
 
+.pane-header-main,
+.pane-header-actions {
+  display: contents;
+}
+
 .pane-title {
   width: 0;
   min-width: 0;
@@ -3197,7 +3264,7 @@ details.settings-card[open] > summary::before {
   overflow: hidden;
   border: 0;
   background: transparent;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 500;
   text-align: left;
   text-overflow: ellipsis;
@@ -3257,7 +3324,7 @@ details.settings-card[open] > summary::before {
 }
 
 .project-context-chip strong {
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 650;
 }
 
@@ -3288,7 +3355,7 @@ details.settings-card[open] > summary::before {
   padding: 4px 8px;
   color: var(--ink-secondary);
   background: var(--surface);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
@@ -3343,7 +3410,7 @@ details.settings-card[open] > summary::before {
   min-height: 32px;
   padding: 6px 8px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   cursor: pointer;
   list-style-position: inside;
 }
@@ -3405,7 +3472,7 @@ details.settings-card[open] > summary::before {
 
 .message-tools strong {
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3465,7 +3532,7 @@ details.settings-card[open] > summary::before {
   border-color: var(--border);
   padding: 6px 10px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .message {
@@ -3673,7 +3740,7 @@ video.media-preview {
 .html-artifact > header strong {
   overflow: hidden;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3752,7 +3819,7 @@ video.media-preview {
 
 .html-artifact-dialog > header strong {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3765,7 +3832,7 @@ video.media-preview {
   background: var(--surface);
   padding: 6px 10px;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
   cursor: pointer;
 }
@@ -3816,7 +3883,7 @@ video.media-preview {
 
 .reply-suggestions > button {
   color: var(--accent-ink);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .reply-suggestions ol {
@@ -3924,7 +3991,7 @@ video.media-preview {
   background: var(--surface-muted);
   padding: 8px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .resume-bar > span {
@@ -3933,6 +4000,7 @@ video.media-preview {
 
 .resume-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -4057,6 +4125,13 @@ video.media-preview {
   flex: 1;
 }
 
+.pane-destination {
+  margin: 0 0 6px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .pane-composer {
   --composer-button-size: 44px;
   --composer-icon-size: 18px;
@@ -4171,7 +4246,7 @@ video.media-preview {
 .command-palette > p {
   margin: 4px 7px 7px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .command-option {
@@ -4193,7 +4268,7 @@ video.media-preview {
 }
 
 .command-option span {
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 650;
 }
 
@@ -4215,7 +4290,7 @@ video.media-preview {
 .command-error {
   padding: 9px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .command-error {
@@ -4313,7 +4388,7 @@ video.media-preview {
 .monitor-toolbar {
   position: sticky;
   z-index: 2;
-  top: 58px;
+  top: 0;
   display: flex;
   gap: 4px;
   overflow-x: auto;
@@ -4647,7 +4722,7 @@ video.media-preview {
 
 .monitor-detail-region {
   margin-bottom: 10px;
-  scroll-margin-top: calc(68px + var(--safe-top));
+  scroll-margin-top: 56px;
 }
 
 .monitor-detail {
@@ -5163,70 +5238,46 @@ video.media-preview {
   min-height: 0;
   margin: 0;
   overflow-y: auto;
-  padding: 34px max(28px, calc((100% - 1180px) / 2 + 28px)) 64px;
+  padding: 24px max(28px, calc((100% - 1180px) / 2 + 28px)) 64px;
 }
 
 .schedules-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 32px;
-  border-top: 1px solid var(--ink);
-  padding-top: 20px;
-}
-
-.schedules-eyebrow,
-.schedule-section-heading p {
-  margin: 0 0 6px;
-  color: var(--ink-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-}
-
-.schedules-header h1,
-.schedule-section-heading h2 {
-  margin: 0;
-  font-style: normal;
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border-bottom: 1px solid var(--hairline);
+  padding-bottom: 12px;
 }
 
 .schedules-header h1 {
-  font-size: clamp(30px, 4vw, 46px);
-  line-height: 1.05;
-}
-
-.schedules-header > div > p:last-child {
-  max-width: 560px;
-  margin: 12px 0 0;
-  color: var(--ink-secondary);
-  font-size: 14px;
-  line-height: 1.6;
+  margin: 0;
+  font-size: var(--xangi-font-heading);
+  font-weight: 720;
+  line-height: 1.12;
 }
 
 .schedules-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(72px, 1fr));
-  gap: 1px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin: 0;
-  border: 1px solid var(--border);
-  background: var(--border);
+  font-size: var(--xangi-font-caption);
 }
 
 .schedules-summary > div {
-  min-width: 72px;
-  padding: 10px 12px;
-  background: var(--surface);
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
 }
 
 .schedules-summary dt {
   color: var(--ink-muted);
-  font-size: 10px;
 }
 
 .schedules-summary dd {
-  margin: 3px 0 0;
-  font-size: 22px;
+  margin: 0;
   font-weight: 650;
 }
 
@@ -5236,7 +5287,7 @@ video.media-preview {
   padding: 10px 12px;
   color: var(--ink-secondary);
   background: var(--accent-tint);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   line-height: 1.5;
 }
 
@@ -5247,9 +5298,14 @@ video.media-preview {
 
 .schedules-layout {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.schedules-layout:has(.schedule-create[open]) {
   grid-template-columns: minmax(280px, 0.72fr) minmax(0, 1.28fr);
-  gap: 42px;
-  margin-top: 42px;
+  gap: 28px;
 }
 
 .schedule-create,
@@ -5257,18 +5313,27 @@ video.media-preview {
   min-width: 0;
 }
 
+.schedule-create {
+  align-self: start;
+  scroll-margin-top: 8px;
+}
+
+.schedule-create > summary {
+  border-bottom: 1px solid var(--hairline);
+}
+
 .schedule-section-heading {
   display: flex;
-  min-height: 51px;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: 8px;
   border-bottom: 1px solid var(--hairline);
-  padding-bottom: 12px;
+  padding-bottom: 8px;
 }
 
 .schedule-section-heading h2 {
-  font-size: 19px;
+  margin: 0;
+  font-size: var(--xangi-font-section);
   line-height: 1.25;
 }
 
@@ -5287,7 +5352,7 @@ video.media-preview {
 
 .schedule-create label > span {
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   font-weight: 600;
 }
 
@@ -5327,7 +5392,7 @@ video.media-preview {
 
 .schedule-create small {
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
   line-height: 1.45;
 }
 
@@ -5341,6 +5406,10 @@ video.media-preview {
   flex: 1;
   min-height: 44px;
   margin-top: 4px;
+}
+
+.schedule-preview {
+  overflow-wrap: anywhere;
 }
 
 .schedule-form-actions {
@@ -5378,7 +5447,7 @@ video.media-preview {
   color: var(--ink-muted);
   background: transparent;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
   white-space: nowrap;
 }
 
@@ -5439,7 +5508,7 @@ video.media-preview {
   margin: 7px 0 9px;
   overflow: hidden;
   color: var(--ink-secondary);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   line-height: 1.5;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -5452,7 +5521,7 @@ video.media-preview {
   flex-wrap: wrap;
   gap: 5px 12px;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 .schedule-row-meta span {
@@ -5530,7 +5599,7 @@ video.media-preview {
   color: var(--ink-muted);
   background: transparent;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 
 .schedule-run:hover {
@@ -5558,12 +5627,12 @@ video.media-preview {
   border-bottom: 1px solid var(--hairline);
   padding: 24px 2px;
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
 }
 
 @media (max-width: 900px) {
   .app-shell {
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: var(--chat-sidebar-width, 260px) minmax(0, 1fr);
   }
 
   .panes-container[data-count='5'],
@@ -5581,10 +5650,6 @@ video.media-preview {
     padding-inline: 12px;
   }
 
-  .schedules-layout {
-    gap: 28px;
-  }
-
   .monitor-board {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas: 'working completed';
@@ -5592,6 +5657,10 @@ video.media-preview {
 }
 
 @media (max-width: 768px), (max-height: 500px) and (hover: none) {
+  .chat-sidebar-resizer {
+    display: none;
+  }
+
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -5735,7 +5804,7 @@ video.media-preview {
     border-radius: 5px;
     background: transparent;
     padding: 7px 9px;
-    font-size: 11px;
+    font-size: var(--xangi-font-micro);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -5802,7 +5871,8 @@ video.media-preview {
     padding: 2px 9px;
   }
 
-  .pane-header > :not(.pane-complete, .secret-mode-label) {
+  .pane-header-main > :not(.secret-mode-label),
+  .pane-header-actions > :not(.pane-complete) {
     display: none;
   }
 
@@ -5812,7 +5882,7 @@ video.media-preview {
   }
 
   .pane-input {
-    font-size: 16px;
+    font-size: var(--xangi-font-reading);
   }
 
   .pane-input-area {
@@ -5899,7 +5969,6 @@ video.media-preview {
 
   .monitor-page > :not(.app-topbar, .confirm-dialog) {
     width: calc(100% - max(22px, var(--safe-left) + var(--safe-right)));
-    padding-bottom: max(28px, var(--safe-bottom));
   }
 
   .app-topbar {
@@ -5937,6 +6006,8 @@ video.media-preview {
   .monitor-header {
     align-items: flex-start;
     flex-direction: column;
+    gap: 8px;
+    margin-block: 12px 8px;
   }
 
   .monitor-header-meta {
@@ -5969,6 +6040,10 @@ video.media-preview {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .monitor-detail-region {
+    scroll-margin-top: 12px;
+  }
+
   .monitor-session-open {
     grid-template-columns: 10px minmax(0, 1fr);
   }
@@ -5981,6 +6056,7 @@ video.media-preview {
   }
 
   .monitor-toolbar {
+    position: static;
     flex-wrap: wrap;
     overflow-x: visible;
   }
@@ -6083,7 +6159,7 @@ video.media-preview {
   }
 
   .project-view-header h1 {
-    font-size: 24px;
+    font-size: var(--xangi-font-metric);
   }
 
   .workspace-file-controls select,
@@ -6112,7 +6188,7 @@ video.media-preview {
     min-height: 32px;
     flex: 0 0 auto;
     padding: 4px 8px;
-    font-size: 13px;
+    font-size: var(--xangi-font-ui);
   }
 
   .workspace-editor-actions > .button {
@@ -6120,7 +6196,7 @@ video.media-preview {
     min-width: auto;
     min-height: 32px;
     padding: 5px 9px;
-    font-size: 13px;
+    font-size: var(--xangi-font-ui);
   }
 
   .workspace-editor-tabs button::after,
@@ -6141,11 +6217,11 @@ video.media-preview {
     padding-right: max(14px, var(--safe-right));
     padding-bottom: max(26px, var(--safe-bottom));
     padding-left: max(14px, var(--safe-left));
-    font-size: 16px;
+    font-size: var(--xangi-font-reading);
   }
 
   .workspace-line-numbers {
-    font-size: 16px;
+    font-size: var(--xangi-font-reading);
   }
 
   .workspace-markdown-preview {
@@ -6153,42 +6229,32 @@ video.media-preview {
     padding-right: max(16px, var(--safe-right));
     padding-bottom: max(32px, var(--safe-bottom));
     padding-left: max(16px, var(--safe-left));
-    font-size: 15px;
+    font-size: var(--xangi-font-reading);
   }
 
   .workspace-markdown-preview h1 {
-    font-size: 22px;
+    font-size: var(--xangi-font-metric);
   }
 
   .workspace-markdown-preview h2 {
     margin-top: 28px;
-    font-size: 18px;
+    font-size: var(--xangi-font-heading);
   }
 
   .workspace-markdown-preview h3 {
-    font-size: 16px;
+    font-size: var(--xangi-font-section);
   }
 
   .schedules-content {
-    padding-top: 24px;
+    padding-top: 16px;
     padding-right: max(16px, var(--safe-right));
     padding-bottom: max(48px, var(--safe-bottom));
     padding-left: max(16px, var(--safe-left));
   }
 
-  .schedules-header {
+  .schedules-layout:has(.schedule-create[open]) {
     grid-template-columns: minmax(0, 1fr);
-    gap: 20px;
-  }
-
-  .schedules-summary {
-    width: 100%;
-  }
-
-  .schedules-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 44px;
-    margin-top: 32px;
+    gap: 16px;
   }
 
   .schedule-create input,
@@ -6269,7 +6335,7 @@ video.media-preview {
   }
 
   .app-page-navigation .app-navigation a {
-    font-size: 12px;
+    font-size: var(--xangi-font-caption);
   }
 
   .schedule-list-heading {
@@ -6499,7 +6565,7 @@ video.media-preview {
   .theme-control--sheet h3 {
     margin: 0;
     color: var(--ink-secondary);
-    font-size: 13px;
+    font-size: var(--xangi-font-ui);
     font-weight: 650;
   }
 
@@ -6519,7 +6585,7 @@ video.media-preview {
     border: 1px solid var(--border);
     border-radius: 7px;
     padding: 5px 3px;
-    font-size: 11px;
+    font-size: var(--xangi-font-micro);
     white-space: nowrap;
   }
 
@@ -6559,7 +6625,7 @@ video.media-preview {
   display: grid;
   gap: 6px;
   padding: 8px 14px;
-  font-size: 12px;
+  font-size: var(--xangi-font-caption);
 }
 .new-conversation-agent label {
   display: grid;
@@ -6585,6 +6651,10 @@ video.media-preview {
 }
 .agent-view-row {
   grid-template-columns: minmax(0, 1fr) auto;
+}
+.agent-view-row .project-view-main {
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-self: stretch;
 }
 .agent-view-row .project-view-copy strong,
 .agent-view-row .project-view-copy small {
@@ -6670,6 +6740,7 @@ video.media-preview {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-width: none;
   gap: 4px;
 }
 .app-navigation-favorites a {
@@ -6684,13 +6755,12 @@ video.media-preview {
   overflow: hidden;
   white-space: normal;
   overflow-wrap: anywhere;
-  line-height: 1.3;
 }
 .app-navigation-favorites a:focus-visible span,
 .app-navigation-favorites a:hover span {
   -webkit-line-clamp: unset;
 }
-.extension-icon {
+.extension-icon:not(.app-navigation *) {
   width: 24px;
   height: 24px;
   flex-shrink: 0;
@@ -6743,18 +6813,20 @@ video.media-preview {
   white-space: normal;
 }
 .extension-favorites {
-  margin-bottom: 24px;
-  padding: 20px;
+  margin-top: 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
 }
 .extension-favorites h2 {
-  margin: 0 0 8px;
-  font-size: 18px;
+  margin: 0;
+  font-size: var(--xangi-font-section);
 }
 .extension-favorites p {
+  margin: 4px 0 0;
   color: var(--ink-secondary);
+  font-size: var(--xangi-font-ui);
   line-height: 1.6;
 }
 .extension-favorites-list {
@@ -6776,6 +6848,8 @@ video.media-preview {
 }
 .extension-favorite-controls {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
   flex-shrink: 0;
 }
@@ -6791,12 +6865,9 @@ video.media-preview {
   overflow-wrap: anywhere;
   min-width: 0;
 }
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 500px) and (hover: none) {
   .app-navigation-favorites {
     display: none;
-  }
-  .extension-favorites {
-    padding: 14px;
   }
   .extension-favorites-list li {
     flex-wrap: wrap;
@@ -7140,7 +7211,7 @@ video.media-preview {
 }
 .new-chat-control > button,
 .new-chat-menu > summary {
-  font-size: 13px;
+  font-size: var(--xangi-font-ui);
   line-height: 20px;
 }
 .new-chat-control > button {
@@ -7209,7 +7280,7 @@ video.media-preview {
   border-radius: 4px;
   color: var(--ink);
   background: var(--surface-subtle);
-  font-size: 11px;
+  font-size: var(--xangi-font-micro);
 }
 
 @media (max-width: 768px), (max-height: 500px) and (hover: none) {
@@ -7383,6 +7454,24 @@ video.media-preview {
   padding: 6px 8px;
   text-align: left;
 }
+.sidebar-lifecycle-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  color: var(--ink-secondary);
+  font-size: var(--sidebar-caption);
+}
+.sidebar-lifecycle-filter select {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--sidebar-control);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+}
 .sidebar-section-heading {
   display: flex;
   align-items: center;
@@ -7403,7 +7492,7 @@ video.media-preview {
   min-width: 0;
   padding: 0;
 }
-.sidebar-projects .sidebar-project-toggle {
+.sidebar-projects :is(.sidebar-project-toggle, .sidebar-agent-toggle) {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -7414,7 +7503,7 @@ video.media-preview {
   font-weight: 600;
   text-align: left;
 }
-.sidebar-project-toggle:focus-visible {
+:is(.sidebar-project-toggle, .sidebar-agent-toggle):focus-visible {
   outline: 2px solid var(--ink-secondary);
   outline-offset: -2px;
 }
@@ -7436,12 +7525,14 @@ video.media-preview {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.sidebar-project-row {
+.sidebar-project-row,
+.sidebar-agent-row {
   display: flex;
   align-items: start;
   position: relative;
 }
-.sidebar-project-select {
+.sidebar-project-select,
+.sidebar-agent-select {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -7463,7 +7554,7 @@ video.media-preview {
   font-size: var(--sidebar-caption);
   color: var(--ink-muted);
 }
-.sidebar-projects .sidebar-project-more {
+.sidebar-projects :is(.sidebar-project-more, .sidebar-agent-more) {
   width: 100%;
   padding: 6px 8px;
   text-align: left;
@@ -7472,6 +7563,57 @@ video.media-preview {
 }
 .sidebar-conversation-heading {
   margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.sidebar-conversation-heading h2 {
+  min-width: 0;
+}
+.session-source-settings {
+  position: relative;
+  flex-shrink: 0;
+}
+.session-source-settings summary {
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--ink-secondary);
+  font-size: var(--sidebar-caption);
+}
+.session-source-settings summary:focus-visible,
+.session-source-settings input:focus-visible {
+  outline: 2px solid var(--ink-secondary);
+  outline-offset: 2px;
+}
+.session-source-settings fieldset {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  z-index: 5;
+  min-width: 155px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-secondary);
+}
+.session-source-settings legend {
+  font-size: var(--sidebar-caption);
+}
+.session-source-settings label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.session-source-empty {
+  padding: 8px;
+  color: var(--ink-secondary);
+  font-size: var(--sidebar-caption);
 }
 .sidebar .session-group h2,
 .sidebar .session-copy small {
@@ -7498,12 +7640,12 @@ video.media-preview {
     height: calc(100dvh - var(--app-mobile-nav-height) - var(--safe-bottom));
   }
   .sidebar .search {
-    font-size: 16px;
+    font-size: var(--xangi-font-reading);
   }
   .sidebar .session-row {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
-    align-content: start;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    grid-template-rows: auto;
+    align-items: center;
   }
   .sidebar .session-main {
     padding-block: 4px;
@@ -7514,16 +7656,79 @@ video.media-preview {
     gap: 2px;
     line-height: 18px;
   }
+  .sidebar .session-action-menu {
+    position: relative;
+  }
+  .sidebar .session-actions-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-secondary);
+    cursor: pointer;
+  }
+  .session-actions-trigger svg {
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+  }
+  .sidebar .session-actions-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .sidebar .session-actions-trigger:hover,
+  .sidebar .session-actions-trigger[aria-expanded='true'] {
+    background: var(--hover);
+  }
   .sidebar .session-row .session-actions {
-    width: auto;
-    justify-content: flex-end;
+    display: none;
+    position: absolute;
+    right: 0;
+    top: calc(100% + 2px);
+    z-index: 10;
+    width: 180px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    flex-direction: column;
+    align-items: stretch;
+    overflow-y: auto;
+    opacity: 1;
+    transition: none;
+  }
+  .sidebar .session-action-menu.is-open .session-actions {
+    display: flex;
+  }
+  .sidebar .session-row .session-actions.above {
+    top: auto;
+    bottom: calc(100% + 2px);
+  }
+  .sidebar .session-actions button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    height: auto;
+    flex-shrink: 0;
+    padding: 6px 10px;
+    text-align: left;
+    font-size: var(--sidebar-text);
+  }
+  .sidebar .session-action-label {
+    display: inline;
   }
 }
 .settings-configured-channels {
   margin: 12px 0;
 }
 .settings-configured-note {
-  font-size: 0.85rem;
+  font-size: var(--xangi-font-ui);
   color: var(--ink-secondary);
 }
 .settings-configured-list {
@@ -7549,7 +7754,7 @@ video.media-preview {
 }
 .settings-configured-name span,
 .settings-configured-name small {
-  font-size: 0.8rem;
+  font-size: var(--xangi-font-ui);
 }
 .settings-configured-list dl {
   display: grid;
@@ -7558,7 +7763,7 @@ video.media-preview {
   margin: 0;
 }
 .settings-configured-list dt {
-  font-size: 0.8rem;
+  font-size: var(--xangi-font-ui);
   color: var(--ink-secondary);
 }
 .settings-configured-list dd {
@@ -7597,4 +7802,312 @@ video.media-preview {
 }
 .settings-configured-name span {
   color: var(--accent-ink);
+}
+
+.pane-send-queue {
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  max-height: 160px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.pane-send-queue p {
+  margin: 0 0 6px;
+}
+.pane-send-queue ol {
+  margin: 0;
+  padding-left: 20px;
+}
+.pane-send-queue li {
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.pane-send-queue button {
+  margin-left: 8px;
+}
+
+.monitor-card-relations {
+  margin: 0 12px 8px 28px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 6px;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.monitor-card-relations > span {
+  display: block;
+}
+.monitor-card-relations button,
+.monitor-card-relations a {
+  border: 0;
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-align: start;
+  padding: 2px 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.monitor-card-children summary {
+  cursor: pointer;
+  padding-block: 4px;
+}
+.monitor-card-children ul {
+  list-style: none;
+  margin: 3px 0 0;
+  padding-left: 10px;
+}
+.monitor-card-children li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 2px;
+}
+.monitor-card-children li button {
+  min-width: 0;
+}
+.monitor-card-children li span {
+  flex-shrink: 0;
+}
+.monitor-card-relations button:focus-visible,
+.monitor-card-relations a:focus-visible,
+.monitor-card-children summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.monitor-assignment p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-undo {
+  position: static;
+  transform: none;
+  width: auto;
+  margin: 8px 12px;
+  flex-shrink: 0;
+  z-index: auto;
+}
+
+.chat-undo span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.chat-undo button,
+.resume-bar button {
+  min-height: 44px;
+}
+
+.app-navigation-favorites::-webkit-scrollbar {
+  display: none;
+}
+.extension-view {
+  height: 100dvh;
+  padding-left: var(--app-rail-width);
+}
+.extension-frame {
+  position: relative;
+  height: 100%;
+}
+.extension-frame > p {
+  position: absolute;
+  inset: 12px auto auto 12px;
+}
+.extension-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+@media (max-width: 768px), (max-height: 500px) and (hover: none) {
+  .extension-view {
+    padding-left: 0;
+    padding-bottom: calc(var(--app-mobile-nav-height) + var(--safe-bottom));
+  }
+}
+
+.plain-message,
+.markdown-message,
+textarea {
+  font-family: var(--xangi-font-reading-family);
+}
+
+/* Shared filer density. Keep article/report contents and editor geometry local. */
+body {
+  font-family: var(--xangi-font-family);
+  font-size: var(--xangi-font-ui);
+}
+
+@media (max-width: 768px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+  textarea,
+  select {
+    font-size: var(--xangi-font-reading);
+  }
+}
+
+/* Monitor keeps its established compact hierarchy; its inherited text used to be 16px. */
+
+.monitor-page {
+  font-size: 16px;
+}
+
+.sidebar-agent-settings {
+  display: grid;
+  flex: 0 0 var(--sidebar-control);
+  width: var(--sidebar-control);
+  min-height: var(--sidebar-control);
+  place-items: center;
+  border-radius: 6px;
+  color: var(--ink-secondary);
+}
+.sidebar-agent-settings:hover,
+.sidebar-agent-settings:focus-visible {
+  background: var(--hover);
+}
+a.project-view-edit {
+  text-decoration: none;
+}
+
+.agent-pet {
+  display: block;
+  height: auto;
+}
+.agent-pet[hidden] {
+  display: none;
+}
+.pane-header:has(> .agent-pet:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  min-height: 0;
+  height: auto;
+  overflow: visible;
+  padding: 2px 9px;
+  visibility: visible;
+}
+.pane-header > .agent-pet {
+  width: clamp(32px, 12vmin, 52px);
+  background: radial-gradient(ellipse, var(--accent-tint), transparent 70%);
+}
+.pane-header:has(> .agent-pet:not([hidden])) > :is(.pane-header-main, .pane-header-actions) {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.pane-header:has(> .agent-pet:not([hidden])) .pane-header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.pane-header:has(> .agent-pet:not([hidden])) :is(.pane-complete, .pane-external-chat) {
+  max-width: 100%;
+  text-align: center;
+  white-space: normal;
+}
+.agent-pet-settings {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.agent-pet-settings legend,
+.agent-pet-settings small {
+  color: var(--ink-secondary);
+  font-size: var(--xangi-font-caption);
+}
+.agent-pet-create {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.agent-pet-create button {
+  min-height: 36px;
+}
+.agent-pet-settings .agent-pet {
+  width: 52px;
+}
+.sidebar-agent-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sidebar-agent-row {
+  align-items: center;
+}
+.agent-avatar {
+  position: relative;
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+.agent-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Paint only the first cell of the idle row in the 8×9 sheet. */
+.agent-avatar img.agent-avatar-pet {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 800%;
+  height: auto;
+  max-width: none;
+}
+.agent-view-row .agent-avatar {
+  width: 32px;
+  height: 32px;
+  font-size: 15px;
+}
+.agent-avatar-settings {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.agent-avatar-settings legend,
+.agent-avatar-settings small {
+  color: var(--ink-secondary);
+  font-size: var(--xangi-font-caption);
+}
+.agent-avatar-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.agent-avatar-preview .agent-avatar {
+  width: 48px;
+  height: 48px;
+  font-size: 22px;
+}
+.agent-avatar-preview button {
+  min-height: 44px;
 }

@@ -1,17 +1,22 @@
+import { Events, type Client, type Message } from 'discord.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   processPrompt,
+  registerDiscordMessageHandlers,
   sendDiscordCompletedResult,
   shouldProcessDiscordMessage,
 } from '../src/discord/message-handler.js';
+import { formatAgentWork, WORK_REQUEST_THREAD_DETAILS, WORK_REQUEST_CONTINUATION } from '../src/agent-work-presentation.js';
 import { DiscordTurnCoordinator } from '../src/discord/turn-coordinator.js';
-import { AntigravityTurnError } from '../src/errors.js';
+import { AntigravityTimeoutError, AntigravityTurnError } from '../src/errors.js';
 import { createCompletedButtons } from '../src/discord/ui.js';
 import { clearSessions, initSessions, setSession } from '../src/sessions.js';
-import { initSettings } from '../src/settings.js';
+import { clearSettingsCache, initSettings, saveSettings } from '../src/settings.js';
+import { ProjectCatalog } from '../src/project-catalog.js';
+import { acceptsWorkChannelMessage } from '../src/agent-work-channel-routing.js';
 import { finalizeActiveStreams } from '../src/stream-finalizer.js';
 import { logPrompt, readSessionMessages } from '../src/transcript-logger.js';
 
@@ -35,8 +40,96 @@ describe('shouldProcessDiscordMessage', () => {
   });
 });
 
+it.each([
+  formatAgentWork('作業をお願いします', '担当').text,
+  `作業をお願いします\n${WORK_REQUEST_THREAD_DETAILS}`,
+  `${WORK_REQUEST_CONTINUATION}分割された依頼文`,
+])('does not auto-reply to an assignment posted by another Bot', async (content) => {
+  const on = vi.fn();
+  const checkMention = vi.fn(() => true);
+  registerDiscordMessageHandlers({
+    client: { on, user: { id: 'responder' } } as unknown as Client,
+    config: {
+      discord: { respondToBotsEnabled: true, respondToBots: ['requester'] },
+      agent: { config: {} },
+    },
+    agentRunner: {},
+    workdir: tmpdir(),
+    workspaceRegistry: {},
+  } as unknown as Parameters<typeof registerDiscordMessageHandlers>[0]);
+  await on.mock.calls.find(([event]) => event === Events.MessageCreate)![1]({
+    author: { id: 'requester', bot: true },
+    channel: { id: 'work-thread' },
+    mentions: { has: checkMention },
+    content,
+  });
+  expect(checkMention).not.toHaveBeenCalled();
+});
+
+it('lets only the assigned Discord Bot process an autoreply in a linked Project thread', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'discord-project-routing-'));
+  try {
+    initSettings(dataDir);
+    saveSettings({ discordAutoReplyChannels: { 'project-channel': true } });
+    const catalog = new ProjectCatalog(dataDir);
+    const agent = catalog.saveAgent({ name: 'Dedicated Agent' });
+    writeFileSync(join(dataDir, 'channel-agents.json'), JSON.stringify({
+      [JSON.stringify(['discord', 'project-channel'])]: agent.id,
+    }));
+    const bot = { id: 'dedicated-bot', agentId: agent.id, platform: 'discord' as const, enabled: true };
+    const contents = vi.fn(() => '');
+    const message = {
+      guild: {},
+      author: { bot: false, id: 'user' },
+      channel: { id: 'project-thread', isThread: () => true, parentId: 'project-channel' },
+      attachments: new Map(),
+      mentions: { has: () => false },
+      get content() {
+        return contents();
+      },
+    } as unknown as Message;
+
+    async function receive(connectionId: string | undefined, connections = [bot]) {
+      const on = vi.fn();
+      registerDiscordMessageHandlers({
+        client: { on, user: {} } as unknown as Client,
+        config: { discord: { allowedUsers: ['user'] }, agent: { config: {} } },
+        agentRunner: {},
+        workdir: dataDir,
+        workspaceRegistry: {},
+        acceptWorkChannelMessage: (channelId: string) =>
+          acceptsWorkChannelMessage(dataDir, connections, 'discord', channelId, connectionId),
+      } as unknown as Parameters<typeof registerDiscordMessageHandlers>[0]);
+      await on.mock.calls.find(([event]) => event === Events.MessageCreate)![1](message);
+    }
+
+    await receive(undefined);
+    await receive('other');
+    expect(contents).not.toHaveBeenCalled();
+    await receive('dedicated-bot');
+    expect(contents).toHaveBeenCalledTimes(1);
+    expect(() =>
+      acceptsWorkChannelMessage(dataDir, [{ ...bot, enabled: false }], 'discord', 'project-channel')
+    ).toThrow('専用Botが無効');
+    expect(() =>
+      acceptsWorkChannelMessage(dataDir, [bot, { ...bot, id: 'duplicate' }], 'discord', 'project-channel')
+    ).toThrow('専用Botを1つだけ');
+  } finally {
+    clearSettingsCache();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 describe('processPrompt error completion', () => {
   it.each([
+    [
+      new AntigravityTimeoutError('terminated task-1', 'agy-session', '途中の回答'),
+      'Agyの時間上限に達したため',
+    ],
+    [
+      new AntigravityTimeoutError('terminated task-1', 'agy-session', '途中の回答' + 'x'.repeat(7891)),
+      'Agyの時間上限に達したため',
+    ],
     [
       new AntigravityTurnError('error', 'AGY_HOOK_BLOCKED: policy stopped this turn.'),
       'AGY_HOOK_BLOCKED: policy stopped this turn.',
@@ -122,6 +215,15 @@ describe('processPrompt error completion', () => {
       expect(coordinator.isBusy('session-limit-test')).toBe(false);
       expect(runStream).toHaveBeenCalledTimes(1);
       expect(run).not.toHaveBeenCalled();
+      if (errorMessage instanceof AntigravityTimeoutError) {
+        const content = edit.mock.calls.at(-1)?.[0].content;
+        expect(content.match(/途中の回答/g)).toHaveLength(1);
+        expect(content).toContain('未完了');
+        expect(content.length).toBeLessThanOrEqual(2000);
+        if (errorMessage.partialResponse.length > 2000) {
+          expect(content).toMatch(/…（以下省略）$/);
+        }
+      }
       expect(edit).toHaveBeenLastCalledWith({
         content: expect.stringContaining(display),
         components: [],

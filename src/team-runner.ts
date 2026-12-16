@@ -1,6 +1,7 @@
 import { delegationScopeCount, unfinished } from './team-delegation.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { executeAgentWork, prepareAgentWork } from './agent-work.js';
+import { sharedDelegationDefaults } from './agent-connection-work.js';
 import { relative, isAbsolute, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -13,6 +14,8 @@ import type {
 } from './agent-runner.js';
 import {
   validateTeamAssignments,
+  teamMemberId,
+  DEFAULT_TEAM_AGENT_ID,
   DEFAULT_TEAM_CONCURRENCY,
   type TeamMember,
   type TeamSnapshot,
@@ -137,7 +140,9 @@ export async function executeTeamTree(team: TeamSnapshot, execute: Execute): Pro
   const roots = team.members;
   const assignments = validateTeamAssignments(team, team.assignments);
   const results = await Promise.all(
-    roots.map((m) => execute(m, 'work', assignments.find((a) => a.agentId === m.agentId)!.task))
+    roots.map((m) =>
+      execute(m, 'work', assignments.find((a) => a.memberId === teamMemberId(m))!.task)
+    )
   );
   return {
     result: results
@@ -183,11 +188,18 @@ export async function runTeamTurn(
   try {
     if (preparePrompt) prompt = await preparePrompt();
     // Validate every workspace/backend before starting any member or side effect.
+    const defaults = team.agents.some((agent) => agent.id === DEFAULT_TEAM_AGENT_ID)
+      ? await sharedDelegationDefaults()
+      : undefined;
     const members = await Promise.all(
       team.agents.map(async (agent) => ({
         agent,
         workspace: await deps.registry!.resolveById(agent.workspaceId || 'default'),
-        backend: resolveAgentBackend(deps.resolver!, agent),
+        backend: resolveAgentBackend(
+          deps.resolver!,
+          agent,
+          agent.id === DEFAULT_TEAM_AGENT_ID ? defaults : undefined
+        ),
       }))
     );
     // The caller supplies the required context in --task. Copying its transcript
@@ -235,7 +247,8 @@ export async function runTeamTurn(
           : undefined;
         const child = createWebSession({
           projectId,
-          title: `Team ${team.name}: ${agent.name} (${phase})`,
+          parentAppSessionId: options.appSessionId,
+          title: `Team ${team.name}: ${agent.name} — ${member.role || teamMemberId(member)}`,
           selectedAgentId: agent.id,
           selectedAgentConfig: {
             ...agent,
@@ -257,6 +270,8 @@ export async function runTeamTurn(
           projectId,
           agentId: agent.id,
           parentContextKey: channel,
+          parentAppSessionId: options.appSessionId,
+          teamMemberId: teamMemberId(member),
           parentPlatform: options.platform,
           delegationRootId: rootId,
           teamId: team.id,
@@ -273,6 +288,7 @@ export async function runTeamTurn(
         callbacks.onToolUse?.('team_member', {
           name: agent.name,
           role: member.role,
+          memberId: teamMemberId(member),
           phase,
           runId: run.id,
           workThread: run.workThread?.url,

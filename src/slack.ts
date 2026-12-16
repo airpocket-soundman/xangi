@@ -1,3 +1,9 @@
+import type { SharedProject } from './project-catalog.js';
+import { relayAgentConnectionSchedule } from './agent-connection-schedules.js';
+import { registerSlackCommands } from './slack-commands.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
+import { tokenizeCommand } from './chat-command-input.js';
+import { SlackPendingMessages } from './slack-pending-messages.js';
 import { registerSlackUserInput, slackUserInput } from './slack-user-input.js';
 import { completionHistory } from './completion-history.js';
 import { handleSecretCommand } from './secret-command.js';
@@ -5,11 +11,7 @@ import { handleSecretConversationCommand } from './secret-conversation-command.j
 import { isSecretSession, parseSecretCommand } from './secret.js';
 import { closeAgentWork, findAgentWork, submitAgentWork } from './agent-work.js';
 import { registerSlackAgentWork } from './slack-agent-work.js';
-import {
-  listSelectableAgents,
-  channelAgentSnapshot,
-  beginAgentChannelTurn,
-} from './agent-selection.js';
+import { channelAgent, channelAgentSnapshot, beginAgentChannelTurn } from './agent-selection.js';
 import { ensureSessionWithWorkspace } from './session-workspace.js';
 import { App, LogLevel, type SayFn } from '@slack/bolt';
 import type { WebClient } from '@slack/web-api';
@@ -25,14 +27,14 @@ import type { BackendResolver } from './backend-resolver.js';
 import { discoverBackendModels } from './backend-models.js';
 import { processManager } from './process-manager.js';
 import type { Skill } from './skills.js';
-import { formatSkillList } from './skills.js';
+import { loadRegisteredSkillCatalog } from './skills.js';
 import { downloadFile, buildAttachmentResult, buildPromptWithAttachments } from './file-utils.js';
 import { recoverAttachmentOnce } from './attachment-recovery.js';
 import {
+  getSlackChannelThreadMode,
   getSlackChannelAutoReply,
   loadReplySuggestionsEnabled,
   loadSettings,
-  formatSettings,
 } from './settings.js';
 import {
   canSelfRestart,
@@ -87,10 +89,26 @@ import { truncateSessionTitle } from './session-title.js';
 
 export function shouldReplyInSlackThread(
   slackConfig: Pick<Config['slack'], 'replyInThread' | 'replyInChannels'>,
-  channelId: string
+  channelId: string,
+  settings?: import('./settings.js').Settings
 ): boolean {
-  if (slackConfig.replyInThread === false) return false;
-  return !slackConfig.replyInChannels?.includes(channelId);
+  const fallback =
+    slackConfig.replyInThread !== false && !slackConfig.replyInChannels?.includes(channelId);
+  return settings ? getSlackChannelThreadMode(settings, channelId, fallback) : fallback;
+}
+
+/** Native threading controls affect new replies; an existing thread keeps its conversation identity. */
+export function slackReplyThread(
+  slackConfig: Pick<Config['slack'], 'replyInThread' | 'replyInChannels'>,
+  input: { channelId: string; messageTs: string; sourceThreadTs?: string; text: string },
+  settings?: import('./settings.js').Settings
+): string | undefined {
+  if (input.sourceThreadTs) return input.sourceThreadTs;
+  const control = parseSecretCommand(input.text);
+  if (control === 'off' || control === 'status') return undefined;
+  return shouldReplyInSlackThread(slackConfig, input.channelId, settings)
+    ? input.messageTs
+    : undefined;
 }
 
 export function shouldProcessSlackMessage(
@@ -324,18 +342,16 @@ async function processSlackInbound(options: {
     options.text || 'Inspect the attached files',
     attachments
   );
-  const privateThread =
-    options.sourceThreadTs &&
-    isSecretSession(
-      getActiveSessionId(slackConversationKey(options.channelId, options.sourceThreadTs))
-    );
-  const control = parseSecretCommand(text);
-  const threadTs =
-    control === 'off' || control === 'status'
-      ? options.sourceThreadTs
-      : privateThread || shouldReplyInSlackThread(options.config.slack, options.channelId)
-        ? options.sourceThreadTs || options.messageTs
-        : undefined;
+  const threadTs = slackReplyThread(
+    options.config.slack,
+    {
+      channelId: options.channelId,
+      messageTs: options.messageTs,
+      sourceThreadTs: options.sourceThreadTs,
+      text,
+    },
+    loadSettings()
+  );
   const conversationKey = slackConversationKey(options.channelId, threadTs);
   const reply = (message: string) =>
     options.say({ text: message, ...(threadTs && { thread_ts: threadTs }) });
@@ -593,13 +609,15 @@ const slackProcessingMessages = new Map<string, SlackProcessingEntry>();
 const slackToolHistoryByMessageKey = new Map<string, TurnHistoryEntry[]>();
 const slackReplySuggestionsByMessageKey = new Map<string, string[]>();
 const busySlackConversations = new Set<string>();
+export const slackPendingMessages = new SlackPendingMessages();
 export const isSlackConversationBusy = (key: string): boolean =>
   conversationBusy(key, true) ||
+  slackPendingMessages.isBusy(key, true) ||
   [...busySlackConversations].some((k) => k === key || k.startsWith(key + ':'));
 const processedSlackMessages = new Set<string>();
 
 const SLACK_BACKEND_COMMAND_USAGE =
-  '/backend status [--scope channel|global] | /backend set <backend> [--model <model>] [--effort <effort>] [--scope channel|global] | /backend reset [--scope channel|global]';
+  '/backend models [type] | /backend status [--scope channel|global] | /backend set <backend> [--model <model>] [--effort <effort>] [--scope channel|global] | /backend reset [--scope channel|global]';
 
 function resetSlackBackendSessions(channelId: string, agentRunner: AgentRunner): void {
   const runKeys = new Set([channelId]);
@@ -633,8 +651,12 @@ export async function executeSlackBackendCommand(options: {
     agentRunner,
     modelDiscovery = discoverBackendModels,
   } = options;
-  const args = text.trim() ? text.trim().split(/\s+/) : [];
+  const args = tokenizeCommand(text.trim());
   const action = args.shift()?.toLowerCase() || 'status';
+  if (action === 'models') {
+    if (args.length > 1) throw new Error('使い方: /backend models [type]');
+    return executeModelsCommand(args[0], resolver, modelDiscovery);
+  }
 
   if (!['status', 'set', 'reset'].includes(action)) {
     throw new Error(`使い方: ${SLACK_BACKEND_COMMAND_USAGE}`);
@@ -682,7 +704,7 @@ export async function executeSlackBackendCommand(options: {
   );
   if (action !== 'status') {
     if (scope === 'global') sessions.clear();
-    else resetSlackBackendSessions(channelId, agentRunner);
+    else if (!channelAgent('slack', channelId)) resetSlackBackendSessions(channelId, agentRunner);
   }
   return result;
 }
@@ -903,24 +925,66 @@ export interface SlackRemoteInputBridge {
     appSessionId: string;
     text: string;
     attachments: string[];
+    webInput?: { message: string; attachments: string[] };
   }): Promise<string[]>;
-  createSession(channelId: string, title: string): Promise<{ sessionId: string }>;
+  createSession(
+    channelId: string,
+    title: string,
+    project?: SharedProject
+  ): Promise<{ sessionId: string }>;
   continueSession(input: {
     appSessionId: string;
     message: string;
     attachments?: string[];
   }): Promise<{ response: null }>;
 }
+async function mirrorSlackWebInput(
+  client: WebClient,
+  channel: string,
+  thread_ts: string | undefined,
+  message: string,
+  files: string[]
+): Promise<string> {
+  if (files.length)
+    await client.filesUploadV2({
+      channel_id: channel,
+      thread_ts,
+      file_uploads: files.map((file) => ({ file })),
+    });
+  let firstTs: string | undefined;
+  for (const text of splitSlackResult(`🌐 Webから: ${message}`)) {
+    const posted = await client.chat.postMessage({
+      channel,
+      ...(thread_ts ? { thread_ts } : {}),
+      text,
+      mrkdwn: false,
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    if (!posted.ts) throw new Error('Slackへの投稿に失敗しました');
+    firstTs ??= posted.ts;
+  }
+  return firstTs!;
+}
+
 export function createSlackRemoteInputBridge(
   client: WebClient,
   agentRunner: AgentRunner,
   config: Config
 ): SlackRemoteInputBridge {
   return {
-    async deliverResult({ appSessionId, text, attachments }) {
+    async deliverResult({ appSessionId, text, attachments, webInput }) {
       const entry = getSessionEntry(appSessionId);
       if (!entry || entry.platform !== 'slack') throw new Error('Slackセッションが見つかりません');
       const [channel, thread_ts] = entry.contextKey.split(':', 2);
+      if (webInput)
+        await mirrorSlackWebInput(
+          client,
+          channel,
+          thread_ts,
+          webInput.message,
+          webInput.attachments
+        );
       const ids: string[] = [];
       for (const chunk of splitSlackResult(markdownToSlackMrkdwn(text || '✅'))) {
         const posted = await client.chat.postMessage({
@@ -941,7 +1005,7 @@ export function createSlackRemoteInputBridge(
         });
       return ids;
     },
-    async createSession(channelId, title) {
+    async createSession(channelId, title, project) {
       const posted = await client.chat.postMessage({
         channel: channelId,
         text: title,
@@ -954,6 +1018,8 @@ export function createSlackRemoteInputBridge(
         platform: 'slack',
         contextKey: `${channelId}:${posted.ts}`,
         bindingKey: channelId,
+        project,
+        webLinked: true,
       });
       return { sessionId: result.appSessionId };
     },
@@ -982,11 +1048,13 @@ export function createSlackRemoteInputBridge(
 }
 export interface SlackChannelOptions {
   remoteInputRef?: { current?: SlackRemoteInputBridge };
+  acceptWorkChannelMessage?: (channelId: string) => boolean;
   config: Config;
   agentRunner: AgentRunner;
   resolver: BackendResolver;
   skills: Skill[];
   reloadSkills: () => Skill[];
+  workspaceRegistry?: WorkspaceRegistry;
   scheduler?: Scheduler;
   externalChatUrlResolvers?: ExternalChatUrlResolvers;
   settingsChannelListers?: SettingsChannelListers;
@@ -1054,6 +1122,16 @@ export function registerSlackSchedulerBridge(deps: {
     const releaseAgentTurn = beginAgentChannelTurn('slack', channelId);
     try {
       const agentSnapshot = await channelAgentSnapshot('slack', channelId);
+      const relayed = relayAgentConnectionSchedule(
+        agentSnapshot.selectedAgentId,
+        'slack',
+        prompt,
+        destination,
+        schedule,
+        runContext
+      );
+      if (relayed) return await relayed;
+      runContext?.onStart?.();
       const startedAt = Date.now();
       const initialText = '🤔 考え中...';
       const thinking = await client.chat.postMessage({
@@ -1230,7 +1308,7 @@ export async function runSlackSecretCommand(options: {
 
 export async function startSlackBot(options: SlackChannelOptions): Promise<void> {
   const { config, agentRunner, resolver, reloadSkills } = options;
-  let { skills } = options;
+  const { skills } = options;
 
   if (!config.slack.botToken || !config.slack.appToken) {
     throw new Error('Slack tokens not configured');
@@ -1252,14 +1330,6 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
   if (options.settingsChannelListers) {
     options.settingsChannelListers.slack = createSlackSettingsChannelLister(config.slack.botToken);
   }
-  const rejectUnauthorizedCommand = async (
-    userId: string,
-    respond: (response: { text: string; response_type: 'ephemeral' }) => Promise<unknown>
-  ): Promise<boolean> => {
-    if (isSlackUserAllowed(config.slack.allowedUsers, userId)) return false;
-    await respond({ text: '許可されていないユーザーです', response_type: 'ephemeral' });
-    return true;
-  };
 
   if (options.externalChatUrlResolvers) {
     options.externalChatUrlResolvers.slack = async ({ contextKey, platformMessageId }) => {
@@ -1272,6 +1342,26 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
       return response.ok ? response.permalink : undefined;
     };
   }
+
+  app.action(/^xangi_pending_(send|cancel)$/, async ({ ack, action, body, respond }) => {
+    const channelId = body.channel?.id;
+    const messageTs = 'message' in body ? body.message?.ts : undefined;
+    const userId = body.user?.id;
+    if (!channelId || !messageTs || !userId || !('value' in action) || !('action_id' in action)) {
+      await ack();
+      return;
+    }
+    await slackPendingMessages.handle({
+      id: action.value ?? '',
+      action: action.action_id,
+      channelId,
+      messageTs,
+      userId,
+      allowed: isSlackUserAllowed(config.slack.allowedUsers, userId),
+      ack,
+      respond,
+    });
+  });
 
   // ボタンアクション: Stop
   app.action('xangi_stop', async ({ ack, body }) => {
@@ -1430,7 +1520,10 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
         selectedMessage.ts ?? String(Date.now()),
         actionClient,
         agentRunner,
-        config
+        config,
+        true,
+        undefined,
+        userId
       );
     }
   );
@@ -1479,6 +1572,18 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
     return true;
   };
 
+  const acceptsWorkChannel = (channelId: string) => {
+    try {
+      return options.acceptWorkChannelMessage?.(channelId) !== false;
+    } catch (error) {
+      console.warn(
+        '[slack] Work channel Bot routing failed:',
+        error instanceof Error ? error.message : String(error)
+      );
+      return false;
+    }
+  };
+
   // メンション時の処理
   app.event('app_mention', async ({ event, say, client }) => {
     const userId = event.user;
@@ -1491,6 +1596,7 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
     }
 
     if (await handleWorkInput(event)) return;
+    if (!acceptsWorkChannel(event.channel)) return;
     const text = (event.text || '').replace(/<@[A-Z0-9]+>/g, '').trim();
 
     const files = (event as unknown as Record<string, unknown>).files as
@@ -1636,6 +1742,7 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
       return;
     }
 
+    if (!acceptsWorkChannel(messageEvent.channel)) return;
     await processSlackInbound({
       actorId: messageEvent.user,
       text: messageEvent.text || '',
@@ -1650,152 +1757,41 @@ export async function startSlackBot(options: SlackChannelOptions): Promise<void>
     });
   });
 
-  // Slack slash payloads have no thread timestamp. Create a dedicated thread and
-  // retain only its routing key, so channel-level messages never silently mix in.
   const secretThreads = new Map<string, string>();
-  app.command('/secret', async ({ command, ack, respond, client }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-    await runSlackSecretCommand({ command, respond, client, agentRunner, secretThreads });
-  });
-
-  // /new コマンド
-  app.command('/new', async ({ command, ack, respond }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-
-    sessions.delete(command.channel_id);
-    closeActiveSession(command.channel_id, 'new');
-    agentRunner.destroy?.(command.channel_id);
-    await respond({ text: '🆕 新しいセッションを開始しました' });
-  });
-
-  // /delete コマンド（Botメッセージを削除）
-  // /delete → 直前のメッセージ
-  // /delete <ts> → 指定のメッセージ（tsまたはメッセージリンクから抽出）
-  app.command('/delete', async ({ command, ack, respond, client }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-
-    const result = await deleteMessage(client, command.channel_id, command.text.trim());
-    await respond({ text: result, response_type: 'ephemeral' });
-  });
-
-  // /skill コマンド
-  app.command('/skill', async ({ command, ack, respond, client }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-
-    const text = command.text.trim();
-    const args = text ? text.split(/\s+/) : [];
-    const skillName = args[0];
-    const skillArgs = args.slice(1).join(' ');
-
-    if (!skillName) {
-      skills = reloadSkills();
-      await respond({ text: formatSkillList(skills) });
-      return;
-    }
-
-    await processSlackSkillCommand(
-      command.channel_id,
-      skillName,
-      skillArgs,
-      command.trigger_id,
-      client,
-      agentRunner,
-      config
-    );
-  });
-
-  // /settings コマンド
-  app.command('/settings', async ({ command, ack, respond }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-
-    const settings = loadSettings();
-    await respond({ text: formatSettings(settings) });
-  });
-
-  // /models [backend] コマンド
-  app.command('/models', async ({ command, ack, respond }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-
-    try {
-      const result = await executeModelsCommand(command.text.trim() || undefined, resolver);
-      await respond({
-        text: sliceByBytes(markdownToSlackMrkdwn(result), SLACK_MAX_TEXT_BYTES),
-        response_type: 'ephemeral',
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'モデル一覧の取得に失敗しました';
-      await respond({ text: message, response_type: 'ephemeral' });
-    }
-  });
-
-  app.command('/agent', async ({ command, ack, respond }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-    try {
-      const [action = 'status', id, ...extra] = command.text.trim().split(/\s+/).filter(Boolean);
-      if (
-        !['list', 'status', 'set', 'reset'].includes(action) ||
-        extra.length ||
-        (action !== 'set' && id)
-      )
-        throw new Error('/agent list | status | set <ID> | reset');
-      const result =
-        action === 'list'
-          ? listSelectableAgents()
-              .map((a) => `${a.name}: ${a.id}`)
-              .join('\n') || '登録済みのエージェントはありません'
-          : await executeRuntimeSettingsCommand(
-              {
-                name: 'agent',
-                action,
-                value: id,
-                platform: 'slack',
-                channelId: command.channel_id,
-              },
-              { config, resolver, agentRunner }
-            );
-      await respond({ text: result, response_type: 'ephemeral' });
-    } catch (error) {
-      await respond({
-        text: error instanceof Error ? error.message : String(error),
-        response_type: 'ephemeral',
-      });
-    }
-  });
-
-  // /backend status|set|reset コマンド
-  app.command('/backend', async ({ command, ack, respond }) => {
-    await ack();
-    if (await rejectUnauthorizedCommand(command.user_id, respond)) return;
-
-    try {
-      const result = await executeSlackBackendCommand({
-        text: command.text,
-        channelId: command.channel_id,
-        resolver,
-        agentRunner,
-      });
-      await respond({ text: result, response_type: 'ephemeral' });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'バックエンド設定に失敗しました';
-      await respond({ text: `❌ ${message}`, response_type: 'ephemeral' });
-    }
-  });
-
-  // /restart コマンド
-  app.command('/restart', async ({ command, ack, respond }) => {
-    await handleSlackRestartCommand({
-      userId: command.user_id,
-      allowedUsers: config.slack.allowedUsers,
-      ack,
-      respond,
-    });
+  registerSlackCommands(app, {
+    config,
+    resolver,
+    agentRunner,
+    registry: options.workspaceRegistry,
+    scheduler: options.scheduler,
+    registrationSkills: options.workspaceRegistry
+      ? await loadRegisteredSkillCatalog(options.workspaceRegistry)
+      : skills,
+    fallbackSkills: reloadSkills,
+    secret: (command, respond, client) =>
+      runSlackSecretCommand({ command, respond, client, agentRunner, secretThreads }),
+    runSkill: (channel, skill, args, triggerId, client) =>
+      processSlackSkillCommand(channel, skill, args, triggerId, client, agentRunner, config),
+    newConversation: (channel) => {
+      sessions.delete(channel);
+      closeActiveSession(channel, 'new');
+      agentRunner.destroy?.(channel);
+    },
+    stopConversation: async (channel) => {
+      const active = [...busySlackConversations].filter(
+        (key) => key === channel || key.startsWith(`${channel}:`)
+      );
+      if (active.length > 1)
+        return '実行中の会話が複数あります。対象スレッドの停止ボタンを使ってください。';
+      const key = active[0] || channel;
+      const work = findAgentWork('slack', key);
+      const executionKey = work ? `web-chat:${work.appSessionId}` : key;
+      const managed = await processManager.stopAndWait(executionKey);
+      const stopped = managed || agentRunner.cancel?.(executionKey) || false;
+      return stopped ? 'タスクを停止しました。' : '実行中のタスクはありません。';
+    },
+    backend: (channelId, text) =>
+      executeSlackBackendCommand({ channelId, text, resolver, agentRunner }),
   });
 
   await startPlatformWithRetry('Slack', () => app.start());
@@ -1863,7 +1859,9 @@ export async function processMessage(
   removeReaction = true,
   remoteSessionId?: string,
   actorId?: string,
-  remoteAttachments: string[] = []
+  remoteAttachments: string[] = [],
+  // A queued turn already holds the shared lock; only its owner may release it.
+  reservation?: { release: () => void }
 ): Promise<void> {
   const runKey = conversationKey;
   const skipPermissions = config.agent.config.skipPermissions ?? false;
@@ -1906,9 +1904,40 @@ export async function processMessage(
   let acquiredRunLock = false;
   let releaseConversation: (() => void) | undefined;
   try {
-    if (busySlackConversations.has(runKey) || conversationBusy(runKey)) {
+    if (
+      !reservation &&
+      (busySlackConversations.has(runKey) ||
+        conversationBusy(runKey) ||
+        slackPendingMessages.isBusy(runKey))
+    ) {
       if (remoteSessionId) throw new Error('このSlackセッションは処理中です');
-      console.log(`[slack] Skipping busy conversation: runKey=${runKey}`);
+      if (actorId) {
+        await slackPendingMessages.offer({
+          key: runKey,
+          channelId,
+          threadTs,
+          ownerId: actorId,
+          client,
+          run: (release) =>
+            processMessage(
+              channelId,
+              conversationKey,
+              threadTs,
+              text,
+              originalTs,
+              client,
+              agentRunner,
+              config,
+              false,
+              undefined,
+              actorId,
+              remoteAttachments,
+              { release }
+            ),
+        });
+        return;
+      }
+      console.log(`[slack] Skipping busy conversation without author: runKey=${runKey}`);
       await client.chat.postMessage({
         channel: channelId,
         text: '⏳ 現在処理中です。完了後にもう一度送ってください。',
@@ -1916,28 +1945,12 @@ export async function processMessage(
       });
       return;
     }
-    releaseConversation = reserveConversation(runKey);
+    releaseConversation = reservation?.release ?? reserveConversation(runKey);
     busySlackConversations.add(runKey);
     acquiredRunLock = true;
     if (remoteSessionId) {
       activateSession(conversationKey, remoteSessionId);
-      if (remoteAttachments.length) {
-        await client.filesUploadV2({
-          channel_id: channelId,
-          thread_ts: threadTs,
-          file_uploads: remoteAttachments.map((file) => ({ file })),
-        });
-      }
-      const mirrored = await client.chat.postMessage({
-        channel: channelId,
-        text: `🌐 Webから: ${text}`,
-        mrkdwn: false,
-        unfurl_links: false,
-        unfurl_media: false,
-        ...(threadTs && { thread_ts: threadTs }),
-      });
-      if (!mirrored.ts) throw new Error('Slackへの投稿に失敗しました');
-      originalTs = mirrored.ts;
+      originalTs = await mirrorSlackWebInput(client, channelId, threadTs, text, remoteAttachments);
       eventCtx.turnId = turnIdFor('slack', originalTs);
     }
     const controlResult = await handleSecretConversationCommand({
@@ -2430,6 +2443,7 @@ export function _resetSlackStateForTest(): void {
   slackToolHistoryByMessageKey.clear();
   slackReplySuggestionsByMessageKey.clear();
   busySlackConversations.clear();
+  slackPendingMessages.reset();
   processedSlackMessages.clear();
 }
 

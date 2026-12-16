@@ -26,9 +26,11 @@ import {
   getSessionEntry,
   updateSessionTitle,
   initSessions,
+  setProviderSessionId,
 } from '../src/sessions.js';
 import { logPrompt, readSessionMessages } from '../src/transcript-logger.js';
 import { DiscordTurnCoordinator } from '../src/discord/turn-coordinator.js';
+import { WorkspaceRegistry } from '../src/workspace-registry.js';
 
 let tempDir: string | undefined;
 
@@ -306,7 +308,8 @@ describe('Discord thread run lock', () => {
 
     expect(runStream).not.toHaveBeenCalled();
     expect(message.reply).toHaveBeenCalledWith({
-      content: '⏳ 現在処理中です。完了後にもう一度送ってください。',
+      content: expect.stringContaining('完了後に送信'),
+      components: expect.any(Array),
       allowedMentions: { parse: [], repliedUser: false },
     });
     releaseBlocker();
@@ -314,7 +317,7 @@ describe('Discord thread run lock', () => {
     await queued;
   });
 
-  it('bot宛ての2件目と3件目へ処理中を返し、先行処理の完了後だけ次を実行する', async () => {
+  it('処理中の複数投稿をボタンで予約し、キャンセルした投稿を除いて完了後に実行する', async () => {
     saveSettings({
       discordAutoReplyChannels: { '123': true },
     });
@@ -396,15 +399,45 @@ describe('Discord thread run lock', () => {
     expect(runStream).toHaveBeenCalledTimes(1);
     for (const busyMessage of [secondMessage, thirdMessage]) {
       expect(busyMessage.reply).toHaveBeenCalledWith({
-        content: '⏳ 現在処理中です。完了後にもう一度送ってください。',
+        content: expect.stringContaining('完了後に送信'),
+        components: expect.any(Array),
         allowedMentions: { parse: [], repliedUser: false },
       });
     }
 
+    const click = async (message: Message, action: string) => {
+      const replyMessage = await (message.reply as ReturnType<typeof vi.fn>).mock.results[0].value;
+      const interaction = {
+        isButton: () => true,
+        customId: `xangi_pending:${action}`,
+        user: { id: '42' },
+        channelId: 'busy-thread',
+        message: replyMessage,
+        deferUpdate: vi.fn().mockResolvedValue(undefined),
+        reply: vi.fn().mockResolvedValue(undefined),
+      };
+      await handlers.get(Events.InteractionCreate)!(interaction as unknown as Message);
+    };
+    await click(secondMessage, 'send');
+    await click(thirdMessage, 'send');
+    await click(secondMessage, 'cancel');
+    expect(runStream).toHaveBeenCalledTimes(1);
     releaseFirst();
     await first;
+    await vi.waitFor(() => expect(runStream).toHaveBeenCalledTimes(2));
+    expect(runStream.mock.calls[1][0]).toContain('メンションありの3件目');
+    expect(runStream.mock.calls[1][0]).not.toContain('メンションなしの2件目');
+    await vi.waitFor(() => expect(thirdMessage.reply).toHaveBeenCalledTimes(2));
+    // Wait for completion of the queued turn before sending a fresh normal turn.
+    const thirdReply = await (thirdMessage.reply as ReturnType<typeof vi.fn>).mock.results[0].value;
+    await vi.waitFor(() =>
+      expect(thirdReply.edit).toHaveBeenLastCalledWith({
+        content: '✅ 予約した投稿の処理が終了しました。',
+        components: [],
+      })
+    );
     await onMessageCreate(afterCompletionMessage);
-    expect(runStream).toHaveBeenCalledTimes(2);
+    expect(runStream).toHaveBeenCalledTimes(3);
   });
 
   it('activeな会話スレッドではautoreply無効でもメンションなしの後続投稿を処理する', async () => {
@@ -467,7 +500,8 @@ describe('Discord thread run lock', () => {
     await onMessageCreate(nonRequestMessage);
 
     expect(nonRequestMessage.reply).toHaveBeenCalledWith({
-      content: '⏳ 現在処理中です。完了後にもう一度送ってください。',
+      content: expect.stringContaining('完了後に送信'),
+      components: expect.any(Array),
       allowedMentions: { parse: [], repliedUser: false },
     });
     expect(runStream).toHaveBeenCalledTimes(1);
@@ -1197,6 +1231,72 @@ describe('Discord remote input bridge', () => {
     );
     if (withAttachment) expect(runStream.mock.calls[0][0]).toContain('[Attachment] /tmp/web-uploads/sample.txt');
     expect(getActiveSessionId(threadId)).toBe(appSessionId);
+  });
+  it('値の無いスレッドの会話はWebからの発言でも親チャンネルに結び付く', async () => {
+    const appSessionId = createSession('T1', { platform: 'discord' });
+    setProviderSessionId(appSessionId, 'P1', 'claude-code', 'claude-opus-5-5');
+    const replyMessage = {
+      id: 'remote-reply-1',
+      edit: vi.fn().mockResolvedValue(undefined),
+      channel: { send: vi.fn().mockResolvedValue(undefined) },
+    };
+    const mirroredMessage = {
+      id: 'remote-source-1',
+      content: '🌐 Webから: 確認して',
+      createdTimestamp: Date.now(),
+      channelId: 'T1',
+      client: null as unknown as Client,
+      author: { id: '999', bot: true, username: 'xangi', displayName: 'xangi' },
+      channel: null as unknown,
+      reply: vi.fn().mockResolvedValue(replyMessage),
+      react: vi.fn().mockResolvedValue(undefined),
+      reactions: { cache: { find: vi.fn().mockReturnValue(undefined) } },
+    } as unknown as Message;
+    const thread = {
+      id: 'T1',
+      name: '既存スレッド',
+      parentId: 'C1',
+      parent: { name: 'dev_xangi' },
+      isThread: () => true,
+      send: vi.fn().mockResolvedValue(mirroredMessage),
+    };
+    const client = {
+      user: { id: '999' },
+      on: vi.fn().mockReturnThis(),
+      channels: { fetch: vi.fn().mockResolvedValue(thread) },
+    } as unknown as Client;
+    (mirroredMessage as unknown as { client: Client; channel: unknown }).client = client;
+    (mirroredMessage as unknown as { client: Client; channel: unknown }).channel = thread;
+    const agentRunner = {
+      runStream: vi.fn().mockResolvedValue({ result: '確認しました', sessionId: 'P1' }),
+      getTimeoutState: vi.fn().mockReturnValue(undefined),
+    } as unknown as AgentRunner;
+    const config = {
+      agent: { backend: 'claude-code', config: { skipPermissions: false, workdir: tempDir } },
+      discord: {
+        allowedUsers: ['*'],
+        streaming: true,
+        showThinking: true,
+        showButtons: false,
+        completionNotifyAfterMs: 60_000,
+      },
+    } as Config;
+    const workspaceRegistry = await WorkspaceRegistry.open({
+      dataDir: join(tempDir!, 'state'),
+      defaultWorkspacePath: tempDir!,
+    });
+
+    const bridge = registerDiscordMessageHandlers({
+      client,
+      config,
+      agentRunner,
+      workdir: tempDir!,
+      workspaceRegistry,
+    });
+    await bridge.continueSession({ appSessionId, message: '確認して' });
+
+    expect(getSessionEntry(appSessionId)?.agentBindingKey).toBe('C1');
+    expect(getSessionEntry(appSessionId)?.agent?.providerSessionId).toBe('P1');
   });
   it.each([false, true])('AI-names a Web-created thread and preserves manual rename=%s', async (manualRename) => {
     const threadId = 'remote-thread-123';

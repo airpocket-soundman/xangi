@@ -2,14 +2,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AntigravityRunner } from '../src/antigravity-cli.js';
 import {
   AntigravityTurnError,
+  AntigravityTimeoutError,
   formatAgentErrorForUser,
   isNonRetryableError,
 } from '../src/errors.js';
 import hookTermination from './fixtures/antigravity-hook-termination-1.4.12.json';
+import missingConversation from './fixtures/antigravity-missing-conversation-1.5.21.json';
+import printTimeout from './fixtures/antigravity-print-timeout-1.5.0.json';
 import { processManager } from '../src/process-manager.js';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { inspect } from 'node:util';
 
 vi.mock('child_process', () => {
   const EventEmitter = require('events');
@@ -63,6 +67,8 @@ describe('AntigravityRunner', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     process.env = { ...originalEnv };
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.ANTIGRAVITY_API_MODEL;
     delete process.env.ANTIGRAVITY_PRINT_TIMEOUT;
     delete process.env.ANTIGRAVITY_MODE;
     process.env.ANTIGRAVITY_DISABLE_SLASH_COMMANDS = 'false';
@@ -90,6 +96,123 @@ describe('AntigravityRunner', () => {
       expect.arrayContaining(['--log-file', process.platform === 'win32' ? 'NUL' : '/dev/null'])
     );
   });
+
+  it.each(['run', 'stream'] as const)('opts in to API key authentication in %s', async (mode) => {
+    process.env.GEMINI_API_KEY = '  agy-test-secret  ';
+    const { args, env } = await getSpawnArgs(new AntigravityRunner({}), mode);
+    expect(args.slice(0, 2)).toEqual(['--settings', '{"modelProvider":"gemini"}']);
+    expect(args.join(' ')).not.toContain('agy-test-secret');
+    expect(env.GEMINI_API_KEY).toBe('agy-test-secret');
+  });
+
+  it('keeps existing authentication when the key is blank', async () => {
+    process.env.GEMINI_API_KEY = '  ';
+    const { args, env } = await getSpawnArgs(new AntigravityRunner({}), 'run');
+    expect(args).not.toContain('--settings');
+    expect(env.GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it.each(['run', 'stream'] as const)(
+    'selects the configured API model explicitly in %s',
+    async (mode) => {
+      process.env.GEMINI_API_KEY = 'agy-test-secret';
+      process.env.ANTIGRAVITY_API_MODEL = 'gemini-test-free';
+      const { args } = await getSpawnArgs(new AntigravityRunner({}), mode);
+      expect(args[args.indexOf('--model') + 1]).toBe('gemini-test-free');
+      expect(
+        JSON.parse(args[args.indexOf('--settings') + 1]).customModelsConfig.customModels[
+          'gemini-test-free'
+        ].modelName
+      ).toBe('gemini-api://gemini-test-free');
+      expect(args.join(' ')).not.toContain('agy-test-secret');
+    }
+  );
+
+  it('preserves an explicitly selected model over the API model default', async () => {
+    process.env.GEMINI_API_KEY = 'agy-test-secret';
+    process.env.ANTIGRAVITY_API_MODEL = 'gemini-test-free';
+    const { args } = await getSpawnArgs(new AntigravityRunner({ model: 'gemini-explicit' }), 'run');
+    expect(args[args.indexOf('--model') + 1]).toBe('gemini-explicit');
+  });
+
+  it('ignores the API model when API key mode is disabled', async () => {
+    process.env.ANTIGRAVITY_API_MODEL = 'gemini-test-free';
+    const { args } = await getSpawnArgs(new AntigravityRunner({}), 'run');
+    expect(args).not.toContain('--model');
+    expect(args).not.toContain('--settings');
+  });
+
+  it.each(['run', 'stream'] as const)(
+    'does not retry an API key run after unsupported --settings (%s)',
+    async (mode) => {
+      process.env.GEMINI_API_KEY = 'agy-test-secret';
+      const runner = new AntigravityRunner({});
+      const promise = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+      const rejected = expect(promise).rejects.toThrow('agyを更新');
+      const proc = await waitForProcess();
+      proc.stderr.emit('data', Buffer.from('flag provided but not defined: -settings'));
+      proc.emit('close', 2);
+      await rejected;
+      expect(await getProcesses()).toHaveLength(1);
+    }
+  );
+
+  it('does not log or expose the key in Agy authentication diagnostics', async () => {
+    process.env.GEMINI_API_KEY = 'agy-test-secret';
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const pending = new AntigravityRunner({}).runStream('task', {});
+      const rejected = expect(pending).rejects.toThrow('invalid API key [REDACTED]');
+      const proc = await waitForProcess();
+      proc.stderr.emit('data', Buffer.from('invalid API key agy-test-'));
+      proc.stderr.emit('data', Buffer.from('secret'));
+      proc.emit('close', 1);
+      await rejected;
+      expect(log).not.toHaveBeenCalled();
+      expect(await getProcesses()).toHaveLength(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(['run', 'stream'] as const)(
+    'logs bounded, redacted stderr only after success (%s)',
+    async (mode) => {
+      process.env.GEMINI_API_KEY = 'agy-test-secret';
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const runner = new AntigravityRunner({});
+        const pending = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+        const proc = await waitForProcess();
+        proc.stderr.emit('data', Buffer.from('warning for agy-test-'));
+        proc.stderr.emit('data', Buffer.from('secret\n' + 'x'.repeat(2000)));
+        expect(warn).not.toHaveBeenCalled();
+        if (mode === 'stream') {
+          proc.stdout.emit(
+            'data',
+            Buffer.from(
+              JSON.stringify({
+                event: 'result',
+                result: { status: 'SUCCESS', response: 'answer', conversation_id: 'conv' },
+              }) + '\n'
+            )
+          );
+        } else {
+          proc.stdout.emit('data', Buffer.from(success('answer')));
+        }
+        proc.emit('close', 0);
+        await pending;
+        expect(warn).toHaveBeenCalledOnce();
+        const logged = warn.mock.calls.flat().join(' ');
+        expect(logged).toContain('warning for [REDACTED]');
+        expect(logged).not.toContain('agy-test-secret');
+        expect(logged).not.toContain('\n');
+        expect(logged.length).toBeLessThan(1100);
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
 
   async function waitForProcess(count = 1): Promise<any> {
     for (let i = 0; i < 25; i += 1) {
@@ -669,6 +792,13 @@ describe('AntigravityRunner', () => {
     expect(args).not.toContain('--effort');
   });
 
+  it('uses the Hydrogen XHigh model ID without sending a redundant effort flag', async () => {
+    const model = 'gemini-4-hydrogen-xhigh';
+    const { args } = await getSpawnArgs(new AntigravityRunner({ model }), 'run');
+    expect(args[args.indexOf('--model') + 1]).toBe(model);
+    expect(args).not.toContain('--effort');
+  });
+
   it('passes account hiding env by default', async () => {
     const runner = new AntigravityRunner({});
     const { env } = await getSpawnArgs(runner, 'run');
@@ -1126,7 +1256,10 @@ describe('AntigravityRunner', () => {
     const { logPrompt, logResponse } = await import('../src/transcript-logger.js');
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const runner = new AntigravityRunner({ workdir: '/tmp/project' });
-    const promise = runner.run('write the daily memory', { appSessionId: 'app-session' });
+    const promise = runner.run('write the daily memory', {
+      appSessionId: 'app-session',
+      promptSource: 'schedule',
+    });
     let mockProcess = await waitForProcess();
     const artifactError =
       'declaring permissions: cortex tool write_to_file: /workspace/memory.md is not a valid artifact path; artifacts must be in /home/user/.gemini/antigravity-cli/brain/conv-write/';
@@ -1159,7 +1292,8 @@ describe('AntigravityRunner', () => {
     expect(logPrompt).toHaveBeenCalledWith(
       '/tmp/project',
       'app-session',
-      expect.stringContaining('write the daily memory')
+      expect.stringContaining('write the daily memory'),
+      'schedule'
     );
     expect(logResponse).toHaveBeenCalledOnce();
   });
@@ -1449,6 +1583,372 @@ describe('AntigravityRunner', () => {
   });
 
   describe('structured finished_reason', () => {
+    it.each(
+      ['run', 'stream'].flatMap((mode) => ['', 'error: '].map((prefix) => ({ mode, prefix })))
+    )(
+      'retries a missing conversation once with the original prompt ($mode, $prefix)',
+      async ({ mode, prefix }) => {
+        const runner = new AntigravityRunner({ workdir: tmpdir() });
+        const { result, stderr, exitCode } = missingConversation;
+        const onError = vi.fn();
+        const onComplete = vi.fn();
+        const onText = vi.fn();
+        const options = { sessionId: result.conversation_id, appSessionId: 'app-session' };
+        const promise =
+          mode === 'run'
+            ? runner.run('original task', options)
+            : runner.runStream('original task', { onError, onComplete, onText }, options);
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        emitResult(proc, mode, { ...result, error: prefix + result.error });
+        proc.stderr.emit('data', Buffer.from(stderr));
+        proc.emit('close', exitCode);
+        const retry = await waitForProcess(2);
+        const { spawn } = await import('child_process');
+        const [firstArgs, retryArgs] = vi
+          .mocked(spawn)
+          .mock.calls.map(([, args]) => args as string[]);
+        expect(firstArgs).toContain('--conversation');
+        expect(firstArgs.at(-1)).not.toContain('<system-context>');
+        expect(retryArgs).not.toContain('--conversation');
+        expect(retryArgs.at(-1)).toContain('original task');
+        expect(retryArgs.at(-1)).toContain('<system-context>');
+        if (mode === 'stream') {
+          retry.stdout.emit(
+            'data',
+            Buffer.from(
+              JSON.stringify({
+                event: 'step_update',
+                step_update: { step_type: 'agent_response', text_delta: 'answer' },
+              }) + '\n'
+            )
+          );
+        }
+        emitResult(retry, mode, {
+          status: 'SUCCESS',
+          response: 'answer',
+          conversation_id: 'new-conversation',
+        });
+        retry.emit('close', 0);
+        const answer = await observed;
+        expect(answer).toMatchObject({
+          result: '以前の会話が見つからないため、新しい会話で続けました。\n\nanswer',
+          sessionId: 'new-conversation',
+        });
+        expect(onError).not.toHaveBeenCalled();
+        if (mode === 'stream') {
+          expect(onText).toHaveBeenCalledExactlyOnceWith(
+            (answer as { result: string }).result,
+            (answer as { result: string }).result
+          );
+          expect(onComplete).toHaveBeenCalledExactlyOnceWith(answer);
+        }
+        const { logPrompt, logResponse } = await import('../src/transcript-logger.js');
+        expect(logPrompt).toHaveBeenCalledOnce();
+        expect(logResponse).toHaveBeenCalledExactlyOnceWith(
+          tmpdir(),
+          'app-session',
+          expect.objectContaining(answer as { result: string; sessionId: string })
+        );
+        expect(await getProcesses()).toHaveLength(2);
+      }
+    );
+
+    it.each(['run', 'stream'])('does not retry a failed fresh attempt (%s)', async (mode) => {
+      const runner = new AntigravityRunner({});
+      const { result, exitCode } = missingConversation;
+      const onError = vi.fn();
+      const onComplete = vi.fn();
+      const options = { sessionId: result.conversation_id };
+      const promise =
+        mode === 'run'
+          ? runner.run('task', options)
+          : runner.runStream('task', { onError, onComplete }, options);
+      const observed = promise.catch((error: unknown) => error);
+      const proc = await waitForProcess();
+      emitResult(proc, mode, result);
+      proc.emit('close', exitCode);
+      const retry = await waitForProcess(2);
+      emitResult(retry, mode, { ...result, error: 'upstream request failed' });
+      retry.emit('close', exitCode);
+      const error = await observed;
+      expect(formatAgentErrorForUser(error)).toContain('upstream request failed');
+      expect(onComplete).not.toHaveBeenCalled();
+      if (mode === 'stream') expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+      expect(await getProcesses()).toHaveLength(2);
+    });
+
+    it.each(
+      ['run', 'stream'].flatMap((mode) =>
+        [
+          'absent',
+          'different',
+          'unrelated error',
+          'nonzero turns',
+          'nonzero usage',
+          'unknown usage',
+          ...(mode === 'stream' ? ['stream progress'] : []),
+        ].map((resume) => ({ mode, resume }))
+      )
+    )(
+      'does not retry without evidence of a matching pre-turn failure ($mode, $resume)',
+      async ({ mode, resume }) => {
+        const runner = new AntigravityRunner({});
+        const { result, stderr, exitCode } = missingConversation;
+        const sessionId =
+          resume === 'absent'
+            ? undefined
+            : resume === 'different'
+              ? '00000000-0000-4000-8000-000000000002'
+              : result.conversation_id;
+        const onError = vi.fn();
+        const promise =
+          mode === 'run'
+            ? runner.run('task', { sessionId })
+            : runner.runStream('task', { onError }, { sessionId });
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        const failure = resume === 'unrelated error' ? 'upstream request failed' : result.error;
+        if (resume === 'stream progress') {
+          proc.stdout.emit(
+            'data',
+            Buffer.from(
+              '{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"example"}}\n'
+            )
+          );
+        }
+        emitResult(proc, mode, {
+          ...result,
+          error: failure,
+          num_turns: resume === 'nonzero turns' ? 1 : result.num_turns,
+          usage:
+            resume === 'nonzero usage'
+              ? { ...result.usage, cache_read_tokens: 1 }
+              : resume === 'unknown usage'
+                ? undefined
+                : result.usage,
+        });
+        proc.stderr.emit(
+          'data',
+          Buffer.from(resume === 'unrelated error' ? `error: ${failure}\n` : stderr)
+        );
+        proc.emit('close', exitCode);
+        const error = await observed;
+        const message = formatAgentErrorForUser(error);
+        expect(message).toContain(failure);
+        expect(message).not.toContain('新しい会話で続けました');
+        expect(isNonRetryableError(error)).toBe(true);
+        expect(await getProcesses()).toHaveLength(1);
+        if (mode === 'stream') {
+          expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+        }
+      }
+    );
+
+    it.each(['run', 'stream'])(
+      'keeps unknown stderr reasons diagnostic-only rather than prohibiting retry (%s)',
+      async (mode) => {
+        const runner = new AntigravityRunner({});
+        const promise = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        proc.stderr.emit(
+          'data',
+          Buffer.from(
+            'AGY_ERROR: {"short_error":"EAI_AGAIN","reason":"temporary_network","retryable":true}\n'
+          )
+        );
+        proc.emit('close', 3);
+        const error = await observed;
+        expect(error).not.toBeInstanceOf(AntigravityTurnError);
+        expect(isNonRetryableError(error)).toBe(false);
+        expect(error).toMatchObject({
+          providerDiagnostic: {
+            antigravity: {
+              reason: 'temporary_network',
+              retryable: true,
+            },
+          },
+        });
+      }
+    );
+
+    it.each(['run', 'stream'])(
+      'does not use the partial response as an error detail when diagnostics are absent (%s)',
+      async (mode) => {
+        const runner = new AntigravityRunner({});
+        const promise = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        emitResult(proc, mode, {
+          status: 'ERROR',
+          finished_reason: 'print_timeout',
+          response: 'PRIVATE_RESPONSE_ONLY',
+        });
+        proc.emit('close', 3);
+        const error = await observed;
+        expect(error).toMatchObject({ partialResponse: 'PRIVATE_RESPONSE_ONLY', retryable: false });
+        expect(inspect(error, { depth: null })).not.toContain('PRIVATE_RESPONSE_ONLY');
+        expect(JSON.stringify(error)).not.toContain('PRIVATE_RESPONSE_ONLY');
+      }
+    );
+
+    it.each(['run', 'stream'])(
+      'recognizes structured stderr timeouts even without a final result (%s)',
+      async (mode) => {
+        const runner = new AntigravityRunner({});
+        const promise = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        if (mode === 'stream') {
+          proc.stdout.emit(
+            'data',
+            Buffer.from(
+              JSON.stringify({
+                event: 'step_update',
+                step_update: {
+                  conversation_id: 'partial-session',
+                  step_type: 'agent_response',
+                  text_delta: 'Partial',
+                },
+              }) + '\n'
+            )
+          );
+        }
+        proc.stderr.emit('data', Buffer.from(printTimeout.json.stderr));
+        proc.emit('close', 3);
+        const error = await observed;
+        expect(error).toBeInstanceOf(AntigravityTimeoutError);
+        expect(error).toMatchObject({
+          retryable: false,
+          partialResponse: mode === 'stream' ? 'Partial' : '',
+        });
+        expect(await getProcesses()).toHaveLength(1);
+      }
+    );
+
+    it.each(['run', 'stream'])(
+      'does not infer a print timeout from exit code 3 alone (%s)',
+      async (mode) => {
+        const runner = new AntigravityRunner({});
+        const promise = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        proc.stderr.emit(
+          'data',
+          Buffer.from('AGY_ERROR: {"short_error":"quota exceeded","retryable":false}\n')
+        );
+        proc.emit('close', 3);
+        const error = await observed;
+        expect(error).not.toBeInstanceOf(AntigravityTimeoutError);
+        expect((error as Error).message).toContain('quota exceeded');
+        expect(await getProcesses()).toHaveLength(1);
+      }
+    );
+
+    it.each(['run', 'stream'])(
+      'preserves actual 1.5.0 timeout output and late diagnostics (%s)',
+      async (mode) => {
+        const fixture = mode === 'run' ? printTimeout.json : printTimeout.stream;
+        const runner = new AntigravityRunner({});
+        const onError = vi.fn();
+        const onComplete = vi.fn();
+        const onText = vi.fn();
+        const promise =
+          mode === 'run'
+            ? runner.run('task')
+            : runner.runStream('task', { onError, onComplete, onText });
+        let settled = false;
+        const observed = promise.catch((error: unknown) => {
+          settled = true;
+          return error;
+        });
+        const proc = await waitForProcess();
+        for (const event of mode === 'run'
+          ? [printTimeout.json.stdout]
+          : printTimeout.stream.stdout) {
+          proc.stdout.emit('data', Buffer.from(JSON.stringify(event) + '\n'));
+        }
+        await tick();
+        expect(settled).toBe(false);
+        proc.stderr.emit('data', Buffer.from(fixture.stderr));
+        proc.emit('close', fixture.exitCode);
+        const error = await observed;
+        expect(error).toBeInstanceOf(AntigravityTimeoutError);
+        const response =
+          mode === 'run'
+            ? printTimeout.json.stdout.response
+            : printTimeout.stream.stdout.at(-1)!.result!.response;
+        expect(error).toMatchObject({
+          retryable: false,
+          finishedReason: 'print_timeout',
+          sessionId: 'fixture-conversation',
+          partialResponse: response,
+          providerDiagnostic: {
+            antigravity: {
+              status: 'DEADLINE_EXCEEDED',
+              reason: 'print_timeout',
+              retryable: false,
+            },
+          },
+        });
+        expect(formatAgentErrorForUser(error)).not.toContain('AGY_TIMEOUT_PARTIAL_OK');
+        expect(inspect(error, { depth: null })).not.toContain('AGY_TIMEOUT_PARTIAL_OK');
+        expect(JSON.stringify(error)).not.toContain('AGY_TIMEOUT_PARTIAL_OK');
+        expect(formatAgentErrorForUser(error)).toContain('未完了');
+        expect(onComplete).not.toHaveBeenCalled();
+        if (mode === 'stream') expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(await getProcesses()).toHaveLength(1);
+      }
+    );
+
+    it.each(['run', 'stream'])(
+      'retains terminated-task diagnostics without relying on undocumented task fields (%s)',
+      async (mode) => {
+        const runner = new AntigravityRunner({});
+        const promise = mode === 'run' ? runner.run('task') : runner.runStream('task', {});
+        const observed = promise.catch((error: unknown) => error);
+        const proc = await waitForProcess();
+        const partial = 'Partial answer';
+        if (mode === 'stream') {
+          proc.stdout.emit(
+            'data',
+            Buffer.from(
+              JSON.stringify({
+                event: 'step_update',
+                step_update: {
+                  step_type: 'agent_response',
+                  text_delta: partial,
+                },
+              }) + '\n'
+            )
+          );
+        }
+        emitResult(proc, mode, {
+          status: 'ERROR',
+          finished_reason: 'print_timeout',
+          response: mode === 'run' ? partial : '',
+          denied_actions: [{ display_name: 'ReadUrlContent' }],
+        });
+        const diagnostic = {
+          short_error: 'print timeout; terminated tasks: example-task',
+          reason: 'print_timeout',
+          retryable: false,
+        };
+        proc.stderr.emit('data', Buffer.from(`AGY_ERROR: ${JSON.stringify(diagnostic)}\n`));
+        proc.emit('close', 3);
+        const error = await observed;
+        expect(error).toMatchObject({
+          retryable: false,
+          partialResponse: expect.stringContaining(partial),
+          providerDiagnostic: { antigravity: diagnostic },
+        });
+        expect(formatAgentErrorForUser(error)).toContain('example-task');
+        expect((error as AntigravityTimeoutError).partialResponse).toContain('ReadUrlContent');
+        expect(await getProcesses()).toHaveLength(1);
+      }
+    );
+
     function emitResult(
       proc: Awaited<ReturnType<typeof waitForProcess>>,
       mode: string,
@@ -2187,7 +2687,7 @@ describe('AntigravityRunner', () => {
         onComplete,
         onError,
       },
-      { appSessionId: 'app-session' }
+      { appSessionId: 'app-session', promptSource: 'web-user' }
     );
     const artifactError =
       'declaring permissions: cortex tool write_to_file: /workspace/memory.md is not a valid artifact path; artifacts must be in /brain/conv-stream-write/';
@@ -2248,7 +2748,8 @@ describe('AntigravityRunner', () => {
     expect(logPrompt).toHaveBeenCalledWith(
       '/tmp/project',
       'app-session',
-      expect.stringContaining('write the daily memory')
+      expect.stringContaining('write the daily memory'),
+      'web-user'
     );
     expect(logResponse).toHaveBeenCalledOnce();
   });

@@ -4,6 +4,7 @@ import { basename, join, resolve, sep } from 'node:path';
 import { CopilotClient } from '@github/copilot-sdk';
 import { configuredBackendCommand } from './setup/backend-executable.js';
 import { getSafeEnv } from './safe-env.js';
+import { antigravityApiKey } from './antigravity-auth.js';
 import {
   updateSessionContextUsageByProviderSession,
   updateSessionEstimatedCostByProviderSession,
@@ -286,7 +287,7 @@ function parseCodexResume(output: string): { codexHome: string; path: string } |
     : undefined;
 }
 
-let cached: AccountUsageResponse | undefined;
+const usageCache = new Map<boolean, AccountUsageResponse>();
 
 export function parseCopilotQuota(result: unknown, now = Date.now()): AccountUsageGroup[] {
   const snapshots = (result as { quotaSnapshots?: Record<string, Record<string, unknown>> })
@@ -659,10 +660,41 @@ async function readCopilotUsage(): Promise<AccountUsageProvider> {
 export type AgyUsageRunner = () => Promise<string>;
 
 export async function runAgyUsageProbe(timeoutMs = AGY_USAGE_TIMEOUT_MS): Promise<string> {
+  if (antigravityApiKey()) throw new Error('Antigravity account usage is disabled in API key mode');
   const env = getSafeEnv();
   const configuredCommand = configuredBackendCommand('agy', env);
+  const deadline = performance.now() + timeoutMs;
+  const run = (args: string[]) =>
+    collectAgyUsageOutput(configuredCommand, args, env, deadline, timeoutMs);
+
+  let result = await run(['usage', '--output-format', 'json']);
+  // The official 1.5.22 release added the usage subcommand.
+  // Agy 1.5.25 reports "unexpected argument" for unknown positional arguments;
+  // the "unknown command" variants are defensive, not verified against an older binary.
+  const unsupported =
+    /^(?:error:[ \t]*)?(?:unexpected argument|unknown (?:command|subcommand))[ \t]+["']usage["'](?:\.|[ \t]+for[ \t]+["']agy["'])?[ \t]*\r?$/im;
+  if (result.code !== null && result.code !== 0 && unsupported.test(result.stderr)) {
+    result = await run(['--print', '/usage', '--output-format', 'json']);
+  }
+  if (result.code !== 0) {
+    throw new Error(`agy usage probe exited with code ${result.code}: ${result.stderr.trim()}`);
+  }
+  return result.stdout;
+}
+
+function collectAgyUsageOutput(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  deadline: number,
+  timeoutMs: number
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const remainingMs = Math.ceil(deadline - performance.now());
+  const timeoutError = () => new Error(`agy usage probe timed out after ${timeoutMs}ms`);
+  if (remainingMs <= 0) return Promise.reject(timeoutError());
+
   return new Promise((resolve, reject) => {
-    const child = spawn(configuredCommand, ['--print', '/usage', '--output-format', 'json'], {
+    const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       env,
     });
@@ -677,9 +709,9 @@ export async function runAgyUsageProbe(timeoutMs = AGY_USAGE_TIMEOUT_MS): Promis
       }, 1000).unref();
       if (!settled) {
         settled = true;
-        reject(new Error(`agy usage probe timed out after ${timeoutMs}ms`));
+        reject(timeoutError());
       }
-    }, timeoutMs);
+    }, remainingMs);
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
@@ -700,11 +732,7 @@ export async function runAgyUsageProbe(timeoutMs = AGY_USAGE_TIMEOUT_MS): Promis
       clearTimeout(timer);
       if (settled) return;
       settled = true;
-      if (code !== 0) {
-        reject(new Error(`agy usage probe exited with code ${code}: ${stderr.trim()}`));
-        return;
-      }
-      resolve(stdout);
+      resolve({ code, stdout, stderr });
     });
   });
 }
@@ -749,6 +777,7 @@ export async function readAntigravityUsage(
   runner: AgyUsageRunner = runAgyUsageProbe,
   now = Date.now()
 ): Promise<AccountUsageProvider> {
+  if (antigravityApiKey()) throw new Error('Antigravity account usage is disabled in API key mode');
   if (antigravityState.cached && now - antigravityState.fetchedAt < ANTIGRAVITY_CACHE_MS) {
     return antigravityState.cached;
   }
@@ -809,14 +838,29 @@ export async function readClaudeUsage(
   };
 }
 
-export async function readAccountUsage(
+const usageInFlight = new Map<boolean, Promise<AccountUsageResponse>>();
+export function readAccountUsage(
+  ...args: Parameters<typeof fetchAccountUsage>
+): Promise<AccountUsageResponse> {
+  const apiKeyMode = Boolean(antigravityApiKey());
+  let pending = usageInFlight.get(apiKeyMode);
+  if (!pending) {
+    pending = fetchAccountUsage(...args).finally(() => usageInFlight.delete(apiKeyMode));
+    usageInFlight.set(apiKeyMode, pending);
+  }
+  return pending;
+}
+
+async function fetchAccountUsage(
   runner: CommandRunner = runCodexAppServer,
   readers: Array<() => Promise<AccountUsageProvider>> = [
     readCopilotUsage,
-    readAntigravityUsage,
+    ...(antigravityApiKey() ? [] : [readAntigravityUsage]),
     readClaudeUsage,
   ]
 ): Promise<AccountUsageResponse> {
+  const apiKeyMode = Boolean(antigravityApiKey());
+  const cached = usageCache.get(apiKeyMode);
   if (cached && Date.now() - Date.parse(cached.updatedAt) < CACHE_MS) return cached;
   const input = codexAppServerInput({ method: 'account/rateLimits/read', id: 3 });
   const codexReader = async (): Promise<AccountUsageProvider> => {
@@ -842,11 +886,12 @@ export async function readAccountUsage(
     if (cached) return { ...cached, stale: true };
     throw new Error('No supported provider returned account usage');
   }
-  cached = {
+  const response = {
     providers,
     updatedAt: new Date().toISOString(),
   };
-  return cached;
+  usageCache.set(apiKeyMode, response);
+  return response;
 }
 
 export async function readCodexContextUsage(

@@ -1,7 +1,7 @@
 import {
   channelAgent,
-  channelProject,
-  projectChannelAgent,
+  channelAgentSettingsChanged,
+  projectSessionAgent,
   defaultAgentWorkspaceId,
   agentWorkspaceRegistry,
   beginAgentChannelTurn,
@@ -12,8 +12,10 @@ import {
   closeSession,
   getActiveSessionId,
   getSessionEntry,
+  updateSessionAgentBindingKey,
   type SessionScope,
 } from './sessions.js';
+import type { SharedProject } from './project-catalog.js';
 import type { WorkspaceEntry, WorkspaceRegistry } from './workspace-registry.js';
 
 export interface ResolvedSessionWorkspace {
@@ -24,8 +26,8 @@ export interface ResolvedSessionWorkspace {
 /**
  * Resolves the immutable workspace snapshot for a chat session.
  *
- * Bindings are consulted only when the session is first created. Existing
- * sessions continue using their snapshot even after the channel binding changes.
+ * Ordinary workspace bindings apply at session creation. When an assigned Agent
+ * is edited through channel settings, the next turn starts with a fresh snapshot.
  */
 type WorkspaceOptions = {
   registry?: WorkspaceRegistry;
@@ -35,6 +37,8 @@ type WorkspaceOptions = {
   scope?: SessionScope;
   /** Privacy for a newly created session; existing sessions retain their mode. */
   secret?: boolean;
+  project?: SharedProject;
+  webLinked?: boolean;
 };
 export async function ensureSessionWithWorkspace(
   options: WorkspaceOptions
@@ -46,28 +50,58 @@ export async function ensureSessionWithWorkspace(
     release();
   }
 }
+export function newSessionWorkspaceId(
+  platform: string,
+  bindingKey: string,
+  agent: ReturnType<typeof channelAgent> | ReturnType<typeof projectSessionAgent>,
+  registry?: WorkspaceRegistry
+): string {
+  if (
+    agent &&
+    (!agent.team || (agent.team.leadership === 'caller' && !agent.id.startsWith('team:')))
+  )
+    return agent.workspaceId || 'default';
+  return registry?.getBinding(platform, bindingKey) || defaultAgentWorkspaceId();
+}
+
 async function resolveSessionWithWorkspace(
   options: WorkspaceOptions
 ): Promise<ResolvedSessionWorkspace> {
-  const { platform, contextKey, bindingKey, scope } = options;
+  const { platform, contextKey, bindingKey } = options;
   const registry = options.registry ?? agentWorkspaceRegistry();
   if (!registry) {
     return {
-      appSessionId: ensureSession(contextKey, { platform, scope, secret: options.secret }),
+      appSessionId: ensureSession(contextKey, {
+        platform,
+        scope: options.scope,
+        secret: options.secret,
+        webLinked: options.webLinked,
+      }),
     };
   }
 
   let activeId = getActiveSessionId(contextKey);
   let activeEntry = activeId ? getSessionEntry(activeId) : undefined;
   const secret = activeEntry?.secret ?? options.secret ?? false;
-  const project = secret ? undefined : channelProject(platform, bindingKey);
-  const agent =
-    (project && projectChannelAgent(platform, bindingKey)) || channelAgent(platform, bindingKey);
+  const webLinked = options.webLinked ?? activeEntry?.webLinked;
+  const scope = options.scope ?? activeEntry?.scope;
+  const project = secret ? undefined : options.project;
+  const boundAgent = project ? undefined : channelAgent(platform, bindingKey);
+  const agent = project ? projectSessionAgent(project) : boundAgent;
+  const bindingChanged = () => {
+    const current = channelAgent(platform, bindingKey);
+    return (
+      current?.id !== boundAgent?.id ||
+      current?.channelSettingsRevision !== boundAgent?.channelSettingsRevision
+    );
+  };
   if (
     activeId &&
     !project &&
     !activeEntry?.projectId &&
-    (activeEntry?.selectedAgentId !== agent?.id || activeEntry?.selectedAgentConfig?.team)
+    (activeEntry?.selectedAgentId !== agent?.id ||
+      activeEntry?.selectedAgentConfig?.team ||
+      channelAgentSettingsChanged(activeEntry, boundAgent))
   ) {
     retireAgentSession(contextKey);
     closeSession(activeId);
@@ -81,25 +115,23 @@ async function resolveSessionWithWorkspace(
       : await registry.resolveById(workspaceId);
     if (
       getActiveSessionId(contextKey) !== activeId ||
-      (!project && !activeEntry.projectId && channelAgent(platform, bindingKey)?.id !== agent?.id)
+      (!project && !activeEntry.projectId && bindingChanged())
     )
       return resolveSessionWithWorkspace(options);
+    if (!activeEntry.agentBindingKey) updateSessionAgentBindingKey(activeId, bindingKey);
     return { appSessionId: activeId, workspace };
   }
 
-  const workspace =
-    agent && (!agent.team || (agent.team.leadership === 'caller' && !agent.id.startsWith('team:')))
-      ? await registry.resolveById(agent.workspaceId || 'default')
-      : await registry.resolveById(
-          registry.getBinding(platform, bindingKey) || defaultAgentWorkspaceId()
-        );
-  if (!project && channelAgent(platform, bindingKey)?.id !== agent?.id)
-    return ensureSessionWithWorkspace(options);
+  const workspace = await registry.resolveById(
+    newSessionWorkspaceId(platform, bindingKey, agent, registry)
+  );
+  if (!project && bindingChanged()) return resolveSessionWithWorkspace(options);
   const appSessionId = ensureSession(contextKey, {
     platform,
     secret,
     scope,
     projectId: project?.id,
+    webLinked,
     selectedAgentId: agent?.id,
     selectedAgentConfig: agent
       ? {

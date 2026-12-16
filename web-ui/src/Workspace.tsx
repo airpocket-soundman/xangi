@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { ApiError, getJson, requestJson, workspaceFileUrl } from './api';
 import { AppTopbar } from './AppTopbar';
+import { MarkdownLineBreaksToggle } from './MarkdownPreferences';
 import {
   lineSelection,
   workspaceParentPath,
@@ -139,6 +140,7 @@ export function Workspace() {
     [draft]
   );
   const gutterRef = useRef<HTMLPreElement>(null);
+  const displayOptionsRef = useRef<HTMLDetailsElement>(null);
   const resizeStart = useRef({ x: 0, width: sidebarWidth });
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const pendingLocation = useRef<{ line: number; column?: number } | undefined>(undefined);
@@ -282,6 +284,17 @@ export function Workspace() {
   }, [draft, dirty, saveState, selected, workspaceId]);
 
   useEffect(() => {
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      const menu = displayOptionsRef.current;
+      if (menu && event.target instanceof Node && !menu.contains(event.target)) {
+        menu.open = false;
+      }
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePointer, true);
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
+  }, []);
+
+  useEffect(() => {
     void getJson<{ workspaces: RegisteredWorkspace[] }>('/api/workspaces')
       .then((result) => setWorkspaces(result.workspaces))
       .catch((error) => setMessage(error instanceof Error ? error.message : String(error)));
@@ -419,6 +432,7 @@ export function Workspace() {
             </nav>
 
             <details
+              ref={displayOptionsRef}
               className="workspace-display-options"
               onKeyDown={(event) => {
                 if (event.key === 'Escape') {
@@ -427,11 +441,13 @@ export function Workspace() {
                 }
               }}
               onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget))
+                // Safari can leave relatedTarget null when tapping a button.
+                // Keep it visible until click; outside taps close via pointerdown.
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
                   event.currentTarget.open = false;
               }}
             >
-              <summary title="並び替えとタグの絞り込み">
+              <summary title="並び替え・Markdownの改行・タグの絞り込み">
                 表示{tagFilter ? ' · 絞り込み中' : ''}
               </summary>
               <div className="workspace-file-controls">
@@ -455,6 +471,7 @@ export function Workspace() {
                 >
                   {sortDirection === 'asc' ? '昇順' : '降順'}
                 </button>
+                <MarkdownLineBreaksToggle />
                 <label htmlFor="workspace-tag">タグ</label>
                 <select
                   id="workspace-tag"
@@ -681,7 +698,11 @@ export function Workspace() {
                 <article className="workspace-markdown-preview markdown-message">
                   <div className="workspace-markdown-document">
                     <Suspense fallback={<p>プレビューを読み込み中…</p>}>
-                      <MarkdownBody content={markdownBody(draft)} />
+                      <MarkdownBody
+                        content={markdownBody(draft)}
+                        sourcePath={selected.path}
+                        workspaceId={workspaceId}
+                      />
                     </Suspense>
                   </div>
                 </article>

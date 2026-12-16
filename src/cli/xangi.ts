@@ -28,8 +28,10 @@ import {
   writeOnboardingState,
 } from '../setup/guided-onboarding.js';
 import { installCmd } from './install-cmd.js';
-import { uninstallCmd } from './uninstall-cmd.js';
 import { updateCmd } from './update-cmd.js';
+import { uninstallCmd } from './uninstall-cmd.js';
+import { lifecycleStatus, queueLifecycle, runLifecycle } from './lifecycle-cmd.js';
+import { RESTART_HELP } from './restart-cmd.js';
 import { settingsCmd } from './settings-cmd.js';
 import { resolveAppLayout } from '../installer/layout.js';
 import { installConfiguredWorkspaceTemplate } from '../installer/workspace-template.js';
@@ -117,7 +119,8 @@ function loadEnvFiles(): void {
       ) {
         value = value.slice(1, -1);
       }
-      if (!process.env[key]) process.env[key] = value;
+      // Match runtime precedence for the optional Agy key, including explicit blanks.
+      if (key === 'GEMINI_API_KEY' || !process.env[key]) process.env[key] = value;
     }
     return;
   }
@@ -142,14 +145,16 @@ Usage:
   xangi install [--manifest URL] [--public-key PATH]
   xangi uninstall [--purge --yes]
   xangi update [--managed] [--manifest URL] [--public-key PATH] [--allow-downgrade]
+  xangi restart
   xangi settings
+  xangi extension create              Load the AI development guide and template
   xangi extension <link|unlink|list|start|stop|restart|status|doctor|update> [ID|MANIFEST]
   xangi extension <start|stop|restart> --all
   xangi worker install --pair CODE [--workspace PATH]
   xangi worker <run|start|stop|restart|status|uninstall>
   xangi workspace <list|create|set-path|delete>  作業場所の一覧・登録
   xangi team <create|delete|list|show|run|status|wait|logs|close>  Teamの確認・依頼・結果取得
-  xangi agent <create|list|delete|run|status|wait|logs> [--agent ID --task TEXT] [--id RUN_ID]
+  xangi agent <create|update|list|delete|run|status|wait|logs|close> [--agent ID --task TEXT] [--id RUN_ID]
   xangi tool <operation> [--key value ...]
   xangi service <start|stop|restart|status> [--name NAME] [--dir DIR]
   xangi service autostart <enable|disable> [--name NAME] [--dir DIR]
@@ -195,7 +200,7 @@ function printUpdateHelp(): void {
   xangi update --managed [--manifest URL] [--public-key PATH] [--allow-downgrade]
 
 Managed update:
-  Downloads and verifies the signed release, then activates it for the next service start.
+  Downloads and verifies the signed release, then switches current without restarting components.
 
 Options:
   --managed          From a source checkout, update the signed managed installation instead
@@ -203,7 +208,8 @@ Options:
   --public-key PATH  Ed25519 release public key path
   --allow-downgrade  Explicitly permit installing an older release
 
-The service is not restarted automatically. Run \`xangi service restart\` when ready.`);
+Runs synchronously without an OS job, service restart, or app health check.
+To apply an update, run xangi restart separately. Unchanged releases report no update.`);
 }
 
 function printVersion(): void {
@@ -539,13 +545,18 @@ export async function run(argv = process.argv): Promise<void> {
         console.log(await runToolCommand(['help', command]));
         break;
       case 'extension':
-        console.log(await extensionCmd('help', [], { help: true }));
+        console.log(
+          await extensionCmd(argv[3] === 'create' ? 'create' : 'help', [], { help: true })
+        );
         break;
       case 'service':
         console.log(await serviceCmd('help', {}));
         break;
       case 'worker':
         console.log(await workerCmd('help', {}));
+        break;
+      case 'restart':
+        console.log(RESTART_HELP);
         break;
       case 'update':
         printUpdateHelp();
@@ -560,6 +571,13 @@ export async function run(argv = process.argv): Promise<void> {
     }
     return;
   }
+  // Loading managed environment files can initialize persistent settings.
+  // A guidance-only command must return before that initialization.
+  if (command === 'extension' && argv[3] === 'create') {
+    const parsed = parseArgs(argv);
+    console.log(await extensionCmd('create', parsed.positionals.slice(1), parsed.flags));
+    return;
+  }
   // Service commands select their target before loading application settings.
   // Loading the caller's .env here can even redirect the PM2 supervisor or mode.
   if (argv[2] === 'service') {
@@ -568,6 +586,27 @@ export async function run(argv = process.argv): Promise<void> {
     console.log(
       await serviceCmd(parsed.positionals[0] || 'help', parsed.flags, {}, parsed.positionals[1])
     );
+    return;
+  }
+  if (argv[2] === 'restart' || argv[2] === 'lifecycle-run' || argv[2] === 'update') {
+    const parsed = parseArgs(argv);
+    if (parsed.command === 'update') {
+      if (parsed.positionals.length) throw new Error('Usage: xangi update [options]');
+      console.log(await updateCmd(parsed.flags));
+      return;
+    }
+    if (parsed.command === 'restart' && parsed.positionals[0] === 'status') {
+      if (parsed.positionals.length !== 2) throw new Error(RESTART_HELP);
+      console.log(await lifecycleStatus(parsed.positionals[1], parsed.flags));
+      return;
+    }
+    if (parsed.command === 'restart' && parsed.positionals.length) throw new Error(RESTART_HELP);
+    if (parsed.command === 'lifecycle-run') {
+      if (typeof parsed.flags.request !== 'string') throw new Error('Missing lifecycle request');
+      console.log(await runLifecycle(parsed.flags.request));
+    } else {
+      console.log(await queueLifecycle('restart', parsed.flags));
+    }
     return;
   }
   loadEnvFiles();
@@ -583,7 +622,7 @@ export async function run(argv = process.argv): Promise<void> {
     } else {
       const args = argv.slice(4);
       if (
-        ['run', 'delete', 'show', 'set-path'].includes(action) &&
+        ['run', 'delete', 'show', 'set-path', 'update'].includes(action) &&
         args[0] &&
         !args[0].startsWith('--')
       )
@@ -778,11 +817,6 @@ export async function run(argv = process.argv): Promise<void> {
 
   if (parsed.command === 'uninstall') {
     console.log(await uninstallCmd(parsed.flags));
-    return;
-  }
-
-  if (parsed.command === 'update') {
-    console.log(await updateCmd(parsed.flags));
     return;
   }
 

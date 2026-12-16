@@ -1,5 +1,11 @@
-import { ComposerContributions, type ComposerContributionsHandle } from './ComposerContributions';
-import { applyComposerSnapshot, useComposerContributions, type ComposerExtension } from './composerContributions';
+import { isSecretConversationId } from '../../src/connection-session-id';
+import { useBufferedState } from './useBufferedState';
+import type { ComposerContributionsHandle } from './ComposerContributions';
+import {
+  applyComposerSnapshot,
+  useComposerContributions,
+  type ComposerExtension,
+} from './composerContributions';
 import { UserQuestions } from './UserQuestions';
 import { parseSecretCommand } from '../../src/secret-command-parser';
 import { DocumentAttachment } from './DocumentAttachment';
@@ -7,10 +13,14 @@ import { FileChanges } from './FileChanges';
 import { CatalogFilter } from './CatalogFilter';
 import { ModelHistory, modelExecutionLabel, type ModelExecution } from './modelExecution';
 import {
+  CSSProperties,
   ChangeEvent,
   ReactNode,
   FormEvent,
   KeyboardEvent,
+  lazy,
+  memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,6 +28,9 @@ import {
   useRef,
   useState,
 } from 'react';
+const ComposerContributions = lazy(() => import('./ComposerContributions'));
+
+import { sharedReadJson } from './api';
 import { ApiError, clearRecoveredReadError, requestJson } from './api';
 import {
   followConversationTurn,
@@ -28,7 +41,12 @@ import {
 } from './conversationTurns';
 import { AppTopbar } from './AppTopbar';
 import { NavigationIcon } from './AppNavigation';
+import { SessionActions } from './SessionActions';
 import { SidebarProjects } from './SidebarProjects';
+import { AgentAvatar } from './AgentAvatar';
+import { SidebarAgents } from './SidebarAgents';
+import { agentSettingsPath, ConversationPet } from './AgentPet';
+import { useSidebarResize } from './useSidebarResize';
 import {
   extensionConversationPrompt,
   extensionSetupStorageKey,
@@ -71,8 +89,17 @@ import {
   type PublishedLiveEvent,
   type StreamRecovery,
 } from './liveTurn';
-import { MessageContent, copyText } from './MessageContent';
-import { sessionListStatus, sessionListStatusLabel } from './sessionList';
+import { MessageContent, copyText, preloadMessageMarkdown } from './MessageContent';
+import {
+  sessionListStatus,
+  sessionListStatusLabel,
+  sessionSource,
+  parseSessionSources,
+  restoreSessionSources,
+  SESSION_SOURCE_FILTERS,
+  SESSION_SOURCES_KEY,
+  type SessionSource,
+} from './sessionList';
 import {
   messageElementId,
   messageIdFromHash,
@@ -98,6 +125,8 @@ interface Activity extends LiveActivity {
 }
 
 interface Session {
+  connectionId?: string;
+  transcriptRevision?: string;
   nextBackend?: {
     backend: string;
     model?: string;
@@ -115,6 +144,7 @@ interface Session {
   messageCount?: number;
   isActive: boolean;
   lifecycle?: 'open' | 'closed';
+  canReopen?: boolean;
   timeoutAt?: number;
   maxTimeoutAt?: number;
   timeoutMs?: number;
@@ -134,9 +164,13 @@ interface Session {
   };
 }
 
+type WorkChannel = NonNullable<PaneDescriptor['linkedDraft']>['channel'];
+
 interface Project {
+  avatarUrl?: string;
+  petPortraitUrl?: string;
   defaultAgentId?: string;
-  channel?: { platform: 'discord' | 'slack'; channelId: string };
+  workChannel?: WorkChannel | null;
   role?: string;
   id: string;
   name: string;
@@ -170,9 +204,11 @@ interface Message {
   replySuggestions?: string[];
   attachments?: string[];
   platformMessageId?: string;
+  promptSource?: 'web-user' | 'schedule';
 }
 
 export interface SessionDetail {
+  petAgentId?: string;
   linkedChannel?: boolean;
   modelExecution?: ModelExecution;
   modelHistory?: ModelExecution[];
@@ -180,6 +216,7 @@ export interface SessionDetail {
   title: string;
   platform?: string;
   lifecycle?: 'open' | 'closed';
+  canReopen?: boolean;
   isActive?: boolean;
   activity?: Activity;
   messages: Message[];
@@ -212,7 +249,8 @@ interface SessionsResponse {
   };
 }
 
-type CompletableSession = Pick<Session, 'id' | 'isActive'>;
+type CompletableSession = Pick<Session, 'id' | 'isActive'> &
+  Partial<Pick<Session, 'title' | 'canReopen'>>;
 
 interface SessionCompletionTarget {
   session: CompletableSession;
@@ -245,12 +283,14 @@ interface TimeoutState {
   timeoutMs?: number;
 }
 
-function MessageView({
+const EMPTY_TURN_HISTORY: TurnHistoryEntry[] = [];
+const MessageView = memo(function MessageView({
   message,
   history,
   sessionId,
   mutable,
   linked,
+  webConversation,
   suggestionsEnabled,
   onReload,
   onSuggestion,
@@ -262,6 +302,7 @@ function MessageView({
   sessionId: string;
   mutable: boolean;
   linked: boolean;
+  webConversation: boolean;
   suggestionsEnabled: boolean;
   onReload: () => Promise<void>;
   onSuggestion: (suggestion: string) => void;
@@ -276,6 +317,14 @@ function MessageView({
   const [suggestionsUsed, setSuggestionsUsed] = useState(false);
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const authorLabel =
+    message.role !== 'user'
+      ? 'xangi'
+      : message.promptSource === 'schedule'
+        ? '予約実行'
+        : webConversation && message.promptSource !== 'web-user'
+          ? '入力（送信元不明）'
+          : 'あなた';
   const usage = message.usage;
   const promptDisplay =
     message.role === 'user'
@@ -338,7 +387,7 @@ function MessageView({
       id={message.id ? messageElementId(message.id) : undefined}
     >
       <header>
-        <span>{message.role === 'user' ? 'あなた' : 'xangi'}</span>
+        <span>{authorLabel}</span>
         <time>{displayTime(message.createdAt)}</time>
         {message.edited && <em>編集済み</em>}
         {usageText && <small>{usageText}</small>}
@@ -512,7 +561,7 @@ function MessageView({
       />
     </article>
   );
-}
+});
 
 function ChatPane({
   pane,
@@ -523,17 +572,18 @@ function ChatPane({
   summary,
   onFocus,
   onClose,
+  onCreateConversation,
   onSessionChange,
   onBusyChange,
   onSessionsInvalidated,
   onComplete,
+  onReopen,
+  lifecyclePending,
   refreshVersion,
   onAbortReady,
-  linkedProject,
   composerExtensions = [],
 }: {
   composerExtensions?: ComposerExtension[];
-  linkedProject?: Project;
   pane: PaneDescriptor;
   active: boolean;
   config: Config;
@@ -542,10 +592,13 @@ function ChatPane({
   summary?: Session;
   onFocus: () => void;
   onClose: () => void;
+  onCreateConversation: () => void;
   onSessionChange: (sessionId: string | null) => void;
   onBusyChange: (busy: boolean) => void;
   onSessionsInvalidated: () => Promise<void>;
   onComplete: (session: CompletableSession, paneKey: string) => void;
+  onReopen: (sessionId: string) => Promise<void>;
+  lifecyclePending: boolean;
   refreshVersion: number;
   onAbortReady: (abort: (() => void) | null) => void;
 }) {
@@ -556,6 +609,11 @@ function ChatPane({
     previousIds: Array<string | undefined>;
   } | null>(null);
   const [draft, setDraft] = useState('');
+  const [queuedMessages, setQueuedMessages] = useState<
+    (ConversationSubmission & { sessionId: string })[]
+  >([]);
+  const queueDispatchRef = useRef(false);
+  const [queuePaused, setQueuePaused] = useState(false);
   const [composerActive, setComposerActive] = useState(false);
   const composerRef = useRef<ComposerContributionsHandle>(null);
   const [busy, setBusy] = useState(false);
@@ -563,12 +621,14 @@ function ChatPane({
   const [deliveryRetry, setDeliveryRetry] = useState<{ sessionId: string; requestId: string }>();
   const [retryingDelivery, setRetryingDelivery] = useState(false);
   const [error, setError] = useState('');
-  const [streamText, setStreamText] = useState('');
+  const [streamText, setStreamText, flushStreamText] = useBufferedState('');
   const [toolLines, setToolLines] = useState<string[]>([]);
   const [backendStatus, setBackendStatus] = useState<{ reason: string; retryAt?: number } | null>(
     null
   );
-  const [observedLiveTurn, setObservedLiveTurn] = useState<ObservedLiveTurn>();
+  const [observedLiveTurn, setObservedLiveTurn, flushObservedLiveTurn] = useBufferedState<
+    ObservedLiveTurn | undefined
+  >(undefined);
   const [liveToolsOpen, setLiveToolsOpen] = useState(true);
   const [turnHistory, setTurnHistory] = useState<TurnHistoryEntry[]>([]);
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
@@ -587,11 +647,6 @@ function ChatPane({
   const [renameValue, setRenameValue] = useState('');
   const [renameError, setRenameError] = useState('');
   const [renaming, setRenaming] = useState(false);
-  const [restartConfirmation, setRestartConfirmation] = useState<{
-    input: string;
-    message: string;
-  } | null>(null);
-  const [restarting, setRestarting] = useState(false);
   const abortRef = useRef<AbortController | undefined>(undefined);
   const pendingFilesRef = useRef<PendingFile[]>([]);
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -617,7 +672,35 @@ function ChatPane({
     if (draft) textarea.style.height = `${Math.min(textarea.scrollHeight, 120)}px`;
   }, [draft, sessionId, active]);
 
-  const linkedDraft = !sessionId && linkedProject?.channel ? linkedProject : undefined;
+  const linkedDraft = sessionId ? undefined : pane.linkedDraft;
+  const [destinationName, setDestinationName] = useState<{
+    draft: NonNullable<typeof linkedDraft>;
+    name: string;
+  }>();
+  useEffect(() => {
+    if (!linkedDraft) return;
+    setDraft('');
+    setError('');
+    setRemoteEcho(null);
+    setPendingFiles((files) => {
+      for (const file of files) if (file.localUrl) URL.revokeObjectURL(file.localUrl);
+      return [];
+    });
+    let cancelled = false;
+    const { agentId, channel } = linkedDraft;
+    const query = new URLSearchParams({ platform: channel.platform, agentId });
+    void requestJson<{ channels: { id: string; name: string }[] }>(
+      `/api/runtime-settings/channels?${query}`
+    )
+      .then(({ channels }) => {
+        const name = channels.find((item) => item.id === channel.channelId)?.name;
+        if (!cancelled && name) setDestinationName({ draft: linkedDraft, name });
+      })
+      .catch(() => {}); // The channel ID remains visible if its name is unavailable.
+    return () => {
+      cancelled = true;
+    };
+  }, [linkedDraft]);
   const linkedConversation = Boolean(detail?.linkedChannel);
   const remotePlatform = detail?.platform === 'discord' || detail?.platform === 'slack';
   const editable =
@@ -625,9 +708,6 @@ function ChatPane({
     canComposeInSession(detail, linkedConversation || discordComposeEnabled);
   const discordRemoteMode =
     Boolean(linkedDraft) || (remotePlatform && (linkedConversation || discordComposeEnabled));
-  const processing = isPaneProcessing(busy || Boolean(streamRecovery), summary?.isActive);
-
-
 
   useEffect(() => {
     let cancelled = false;
@@ -683,10 +763,10 @@ function ChatPane({
       const viewport = messagesRef.current;
       const oldHeight = viewport?.scrollHeight || 0;
       try {
-        const data = await requestJson<SessionDetail>(
+        const data = await sharedReadJson<SessionDetail>(
           `/api/sessions/${encodeURIComponent(sessionId)}?limit=50&cursor=${encodeURIComponent(
             String(cursor)
-          )}`
+          )}&refresh=${refreshVersion}`
         );
         if (sequence !== loadSequenceRef.current) return;
         setError((current) => clearRecoveredReadError(current, loadErrorRef.current));
@@ -736,7 +816,7 @@ function ChatPane({
         }
       }
     },
-    [sessionId]
+    [sessionId, refreshVersion]
   );
 
   useEffect(() => {
@@ -755,10 +835,10 @@ function ChatPane({
     setDiscordComposeEnabled(false);
     setRenameDialogOpen(false);
     setRenameError('');
-    setRestartConfirmation(null);
     followBottomRef.current = !linkedMessageId;
     linkedMessageScrolledRef.current = undefined;
     setTimeoutState({});
+    if (sessionId) preloadMessageMarkdown();
     void loadDetail();
     void loadTurnHistory();
   }, [sessionId]);
@@ -819,11 +899,23 @@ function ChatPane({
     if ((busy && !sharedSending) || (!summary?.activity?.active && !sharedSending)) return;
     const threadId = liveThreadId(summary);
     if (!threadId) return;
-    const source = new EventSource(`/api/events/stream?thread_id=${encodeURIComponent(threadId)}`);
+    const source = new EventSource(
+      summary?.connectionId && sessionId
+        ? `/api/sessions/${encodeURIComponent(sessionId)}/events`
+        : `/api/events/stream?thread_id=${encodeURIComponent(threadId)}`
+    );
     source.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data) as PublishedLiveEvent;
         setObservedLiveTurn((current) => applyPublishedLiveEvent(current, data));
+        if (
+          data.type === 'turn.complete' ||
+          data.type === 'turn.aborted' ||
+          data.type === 'agent.error'
+        ) {
+          flushObservedLiveTurn();
+          flushStreamText();
+        }
         if (sharedSending && data.type === 'message.delta')
           setStreamText(data.full_text || data.text || '');
       } catch {
@@ -841,8 +933,17 @@ function ChatPane({
   ]);
 
   useEffect(() => {
-    if (refreshVersion > 0 && sessionId && !busy) void loadDetail();
-  }, [busy, loadDetail, refreshVersion, sessionId]);
+    if (sessionId && !busy) void loadDetail();
+  }, [
+    busy,
+    loadDetail,
+    refreshVersion,
+    sessionId,
+    summary?.lifecycle,
+    summary?.transcriptRevision,
+    summary?.messageCount,
+    summary?.isActive,
+  ]);
 
   useEffect(() => {
     if (!remoteEcho || remoteEcho.sessionId !== sessionId || !sessionId || busy) return;
@@ -870,6 +971,7 @@ function ChatPane({
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scrollToBottom);
     const observeChildren = () => {
       resizeObserver?.disconnect();
+      resizeObserver?.observe(viewport);
       Array.from(viewport.children).forEach((child) => resizeObserver?.observe(child));
       scrollToBottom();
     };
@@ -879,14 +981,16 @@ function ChatPane({
         : new MutationObserver(() => observeChildren());
 
     observeChildren();
-    mutationObserver?.observe(viewport, { childList: true, subtree: true });
+    // ResizeObserver already catches height changes within existing message rows.
+    // Re-register targets only when top-level rows are added or removed.
+    mutationObserver?.observe(viewport, { childList: true, subtree: !resizeObserver });
 
     return () => {
       window.cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };
-  }, [detail?.messages, streamText, toolLines]);
+  }, [sessionId]);
 
   useEffect(() => {
     pendingFilesRef.current = pendingFiles;
@@ -927,7 +1031,7 @@ function ChatPane({
   }
 
   useEffect(() => {
-    if (!sessionId || sessionId.startsWith('secret_')) return;
+    if (!sessionId || isSecretConversationId(sessionId)) return;
     const stored = window.sessionStorage.getItem(submissionKey(sessionId));
     if (stored) {
       try {
@@ -939,15 +1043,23 @@ function ChatPane({
     return () => sharedAbortRef.current?.abort();
   }, [sessionId]);
 
-  async function sendShared(targetId: string, submission: ConversationSubmission) {
+  async function sendShared(
+    targetId: string,
+    submission: ConversationSubmission,
+    preserveComposer = false
+  ) {
+    const submittedAt = performance.now();
+    let acceptedMeasured = false;
     const controller = new AbortController();
     sharedAbortRef.current?.abort();
     sharedAbortRef.current = controller;
     abortRef.current = controller;
     try {
       saveSubmission(targetId, submission);
-      setDraft('');
-      setPendingFiles([]);
+      if (!preserveComposer) {
+        setDraft('');
+        setPendingFiles([]);
+      }
       setError('');
       setStreamText('');
       setSharedSending(true);
@@ -963,6 +1075,13 @@ function ChatPane({
         submission,
         controller.signal,
         () => {
+          if (!acceptedMeasured) {
+            performance.measure('xangi.send-to-accepted', {
+              start: submittedAt,
+              end: performance.now(),
+            });
+            acceptedMeasured = true;
+          }
           setError('');
           submission.files.forEach((file) => file.localUrl && URL.revokeObjectURL(file.localUrl));
         },
@@ -974,6 +1093,7 @@ function ChatPane({
           )
       );
       if (controller.signal.aborted) return;
+      performance.measure('xangi.send-to-settled', { start: submittedAt, end: performance.now() });
       if (turn.delivery !== 'failed' && turn.delivery !== 'unknown')
         window.sessionStorage.removeItem(submissionKey(targetId));
       setRemoteEcho(null);
@@ -996,8 +1116,9 @@ function ChatPane({
       if (controller.signal.aborted) return;
       window.sessionStorage.removeItem(submissionKey(targetId));
       if (!submission.accepted) {
-        setDraft(submission.message);
-        setPendingFiles(submission.files);
+        setDraft((current) => (current ? `${current}\n${submission.message}` : submission.message));
+        setPendingFiles((current) => [...current, ...submission.files]);
+        if (submission.skill) setPaletteOpen(true);
       }
       setRemoteEcho(null);
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -1056,7 +1177,7 @@ function ChatPane({
   }
 
   async function uploadFiles(files: File[]) {
-    if (!editable || processing || uploading) return;
+    if (!editable || uploading) return;
     const tooLarge = files.find((file) => file.size > config.uploadMaxBytes);
     if (tooLarge) {
       setError(uploadTooLargeMessage(tooLarge.size, config.uploadMaxBytes));
@@ -1121,7 +1242,11 @@ function ChatPane({
   async function createSession(secret = false) {
     const result = await requestJson<{ sessionId: string }>(
       '/api/sessions',
-      jsonInit('POST', { projectId, agentId: selectedAgentId, secret })
+      jsonInit('POST', {
+        projectId,
+        agentId: projectId ? undefined : selectedAgentId,
+        secret,
+      })
     );
     onSessionChange(result.sessionId);
     setDetail({
@@ -1170,6 +1295,7 @@ function ChatPane({
   }
 
   async function stopChat() {
+    setQueuePaused(true);
     abortRef.current?.abort();
     try {
       if (sessionId) {
@@ -1212,14 +1338,25 @@ function ChatPane({
   }
 
   async function executeCommand(input: string) {
+    if (discordRemoteMode) {
+      setPaletteOpen(false);
+      await submitMessage(input);
+      return;
+    }
     const result = await requestJson<{
-      kind: 'message' | 'skills' | 'chat' | 'action';
+      kind: 'message' | 'skills' | 'chat' | 'action' | 'session';
+      sessionId?: string;
       message?: string;
       displayMessage?: string;
       skipPermissions?: boolean;
-      action?: 'new' | 'retitle' | 'stop' | 'extend' | 'restart';
+      action?: 'new' | 'retitle' | 'stop';
     }>('/api/web-commands', jsonInit('POST', { appSessionId: sessionId, input }));
-    if (result.kind === 'message') {
+    if (result.kind === 'session' && result.sessionId) {
+      setDraft('');
+      setPaletteOpen(false);
+      onSessionChange(result.sessionId);
+      await onSessionsInvalidated();
+    } else if (result.kind === 'message') {
       setDetail((current) =>
         current
           ? {
@@ -1242,7 +1379,11 @@ function ChatPane({
       setDraft('/skill ');
       setPaletteOpen(true);
     } else if (result.kind === 'chat') {
-      await send(result.message || '', result.displayMessage, result.skipPermissions);
+      await send({
+        rawMessage: result.message || '',
+        displayMessage: result.displayMessage,
+        skipPermissions: result.skipPermissions,
+      });
     } else if (result.action === 'new') {
       setDraft('');
       setPaletteOpen(false);
@@ -1251,43 +1392,26 @@ function ChatPane({
       setDraft('');
       setPaletteOpen(false);
       await stopChat();
-    } else if (result.action === 'extend') {
-      setDraft('');
-      setPaletteOpen(false);
-      await extendTimeout();
-    } else if (result.action === 'restart') {
-      setRestartConfirmation({
-        input,
-        message: result.message || 'xangiを再起動しますか？',
-      });
     }
   }
 
-  async function confirmRestart() {
-    const pending = restartConfirmation;
-    if (!pending || restarting) return;
-    setRestarting(true);
-    setError('');
-    try {
-      await requestJson('/api/web-commands', {
-        ...jsonInit('POST', { appSessionId: sessionId, input: pending.input, confirm: true }),
-      });
-      setDraft('');
-      setPaletteOpen(false);
-      setRestartConfirmation(null);
-      setError('再起動を開始しました。再接続を待っています');
-    } catch (cause) {
-      setRestartConfirmation(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setRestarting(false);
-    }
-  }
-
-  async function send(rawMessage?: string, displayMessage?: string, skipPermissions = false) {
-    const cleanMessage = (rawMessage ?? draft).trim();
+  async function send({
+    rawMessage,
+    displayMessage,
+    skipPermissions = false,
+    queued,
+    skill = queued?.skill,
+  }: {
+    rawMessage?: string;
+    displayMessage?: string;
+    skipPermissions?: boolean;
+    queued?: ConversationSubmission;
+    skill?: true;
+  } = {}) {
+    const files = queued?.files ?? pendingFiles;
+    const cleanMessage = (queued?.message ?? rawMessage ?? draft).trim();
     if (
-      (!cleanMessage && !pendingFiles.length) ||
+      (!cleanMessage && !files.length) ||
       (!sessionId && !linkedDraft) ||
       busy ||
       uploading ||
@@ -1295,15 +1419,16 @@ function ChatPane({
       !editable
     )
       return;
-    const remoteFiles = pendingFiles.map((file) => file.path);
+    const remoteFiles = files.map((file) => file.path);
     const clearSentFiles = () => {
-      pendingFiles.forEach((file) => file.localUrl && URL.revokeObjectURL(file.localUrl));
-      setPendingFiles([]);
+      files.forEach((file) => file.localUrl && URL.revokeObjectURL(file.localUrl));
+      if (!queued) setPendingFiles([]);
     };
     const submission = (): ConversationSubmission => ({
-      requestId: newRequestId(),
+      requestId: queued?.requestId ?? newRequestId(),
       message: cleanMessage,
-      files: [...pendingFiles],
+      files: [...files],
+      skill,
     });
     if (linkedDraft?.channel) {
       setRemoteEcho({
@@ -1311,20 +1436,25 @@ function ChatPane({
         text: cleanMessage,
         previousIds: detail?.messages.map((message) => message.id) ?? [],
       });
-      setDraft('');
+      if (!queued) setDraft('');
       followBottomRef.current = true;
       setError('');
       setProcessing(true);
       try {
-        const creationKey = `xangi_linked_creation:${linkedDraft.id}`;
+        const creationKey = `xangi_linked_creation:${linkedDraft.projectId || linkedDraft.agentId}:${linkedDraft.channel.platform}:${linkedDraft.channel.channelId}`;
         const creationRequest = window.sessionStorage.getItem(creationKey) || newRequestId();
         window.sessionStorage.setItem(creationKey, creationRequest);
         const result = await requestJson<{ sessionId: string }>(
           '/api/sessions',
           jsonInit('POST', {
-            projectId: linkedDraft.id,
-            message: cleanMessage || pendingFiles[0]?.name,
+            projectId: linkedDraft.projectId,
+            agentId: linkedDraft.projectId ? undefined : linkedDraft.agentId,
+            expectedAgentId: linkedDraft.agentId,
+            mode: 'linked',
+            expectedChannel: linkedDraft.channel,
+            message: cleanMessage || files[0]?.name,
             requestId: creationRequest,
+            skill,
           })
         );
         setRemoteEcho((current) => (current ? { ...current, sessionId: result.sessionId } : null));
@@ -1332,11 +1462,12 @@ function ChatPane({
         window.sessionStorage.removeItem(creationKey);
         onSessionChange(result.sessionId);
         clearSentFiles();
-        setDraft('');
+        if (!queued) setDraft('');
         await onSessionsInvalidated();
       } catch (cause) {
         setRemoteEcho(null);
         setDraft(cleanMessage);
+        if (skill) setPaletteOpen(true);
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {
         if (!sharedAbortRef.current || sharedAbortRef.current.signal.aborted) setProcessing(false);
@@ -1344,28 +1475,28 @@ function ChatPane({
       return;
     }
     if (!sessionId) return;
-    const privacyCommand = parseSecretCommand(cleanMessage);
+    const privacyCommand = queued ? undefined : parseSecretCommand(cleanMessage);
     if (privacyCommand && !discordRemoteMode) {
       setPaletteOpen(false);
-      setDraft('');
+      if (!queued) setDraft('');
       const mode = privacyCommand;
-      if (mode === 'status' || (mode === 'on') === sessionId.startsWith('secret_')) {
+      if (mode === 'status' || (mode === 'on') === isSecretConversationId(sessionId)) {
         setError(
-          sessionId.startsWith('secret_')
+          isSecretConversationId(sessionId)
             ? 'シークレットモードはONです。終了・再起動で会話は失われます。'
             : 'シークレットモードはOFFです。'
         );
       } else {
-        if (sessionId.startsWith('secret_'))
+        if (isSecretConversationId(sessionId))
           await requestJson(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
         await createSession(mode === 'on');
-        setDraft('');
+        if (!queued) setDraft('');
       }
       return;
     }
     if (discordRemoteMode) {
       if (!privacyCommand) {
-        await sendShared(sessionId, submission());
+        await sendShared(sessionId, submission(), Boolean(queued));
         return;
       }
       setRemoteEcho({
@@ -1374,7 +1505,7 @@ function ChatPane({
         previousIds: detail?.messages.map((message) => message.id) ?? [],
       });
       followBottomRef.current = true;
-      setDraft('');
+      if (!queued) setDraft('');
       setError('');
       setProcessing(true);
       try {
@@ -1397,29 +1528,29 @@ function ChatPane({
       }
       return;
     }
-    if (cleanMessage.startsWith('/') && rawMessage === undefined) {
+    if (!queued && cleanMessage.startsWith('/') && rawMessage === undefined) {
       await executeCommand(cleanMessage);
       return;
     }
-    if (!sessionId.startsWith('secret_') && !displayMessage) {
-      await sendShared(sessionId, submission());
+    if (!isSecretConversationId(sessionId) && !displayMessage) {
+      await sendShared(sessionId, submission(), Boolean(queued));
       return;
     }
     const shownMessage = displayMessage ?? cleanMessage;
-    const attachmentLines = pendingFiles.map((file) => `[Attachment] ${file.path}`);
+    const attachmentLines = files.map((file) => `[Attachment] ${file.path}`);
     const modelMessage = [
       displayMessage ? extensionConversationPrompt(cleanMessage, displayMessage) : cleanMessage,
       ...attachmentLines,
     ]
       .filter(Boolean)
       .join('\n');
-    const shownFiles = [...pendingFiles];
+    const shownFiles = [...files];
     const previousAssistantId = [...(detail?.messages ?? [])]
       .reverse()
       .find((message) => message.role === 'assistant')?.id;
     shownFiles.forEach((file) => file.localUrl && URL.revokeObjectURL(file.localUrl));
-    setPendingFiles([]);
-    setDraft('');
+    if (!queued) setPendingFiles([]);
+    if (!queued) setDraft('');
     setPaletteOpen(false);
     setError('');
     setStreamText('');
@@ -1429,6 +1560,7 @@ function ChatPane({
     const optimistic: Message = {
       role: 'user',
       pending: true,
+      promptSource: 'web-user',
       content: shownMessage,
       createdAt: new Date().toISOString(),
       attachments: shownFiles.map((file) => file.path),
@@ -1528,6 +1660,43 @@ function ChatPane({
     }
   }
 
+  function submitComposer() {
+    if (composerActive || uploading || !editable) return;
+    if (discordRemoteMode && paletteOpen && draft.startsWith('/')) {
+      if (draft.trim().length > 1) void executeCommand(draft.trim());
+      return;
+    }
+    void submitMessage();
+  }
+
+  async function submitMessage(skillInput?: string) {
+    const message = (skillInput ?? draft).trim();
+    if (composerActive || uploading || !editable || (!message && !pendingFiles.length)) return;
+    const skill = skillInput ? true : undefined;
+    if (
+      sessionId &&
+      (processing ||
+        queueDispatchRef.current ||
+        queuedMessages.some((item) => item.sessionId === sessionId))
+    ) {
+      setQueuedMessages((current) => [
+        ...current,
+        {
+          sessionId,
+          requestId: newRequestId(),
+          message,
+          files: [...pendingFiles],
+          skill,
+        },
+      ]);
+      setDraft('');
+      setPendingFiles([]);
+      setPaletteOpen(false);
+      return;
+    }
+    await send({ rawMessage: skillInput, skill });
+  }
+
   useEffect(() => {
     if (!sessionId || !detail || busy || !editable) return;
     if (setupStartedSessionRef.current === sessionId) return;
@@ -1536,7 +1705,7 @@ function ChatPane({
     if (!setup) return;
     setupStartedSessionRef.current = sessionId;
     window.sessionStorage.removeItem(key);
-    void send(setup.prompt, setup.displayMessage);
+    void send({ rawMessage: setup.prompt, displayMessage: setup.displayMessage });
   }, [busy, detail, editable, sessionId]);
 
   const elapsed = thinkingStartedAt
@@ -1565,11 +1734,62 @@ function ChatPane({
     timeout.maxTimeoutAt &&
     timeout.timeoutAt + timeoutRemaining > timeout.maxTimeoutAt
   );
+  const processing = isPaneProcessing(busy || Boolean(streamRecovery), summary?.isActive);
+  const petAgentId =
+    linkedDraft?.agentId || (detail?.id === sessionId ? detail?.petAgentId : undefined);
+  const petPose = liveTurn.text ? 'talking' : processing || liveTurn.visible ? 'thinking' : 'idle';
+  const sessionQueue = queuedMessages.filter((item) => item.sessionId === sessionId);
+  useEffect(() => {
+    if (summary?.lifecycle === 'closed' || detail?.lifecycle === 'closed') setQueuePaused(true);
+  }, [summary?.lifecycle, detail?.lifecycle]);
+  useEffect(() => {
+    const next = sessionQueue[0];
+    if (
+      !next ||
+      processing ||
+      uploading ||
+      loadingDetail ||
+      !editable ||
+      error ||
+      queuePaused ||
+      detail?.lifecycle === 'closed' ||
+      summary?.lifecycle === 'closed' ||
+      queueDispatchRef.current ||
+      detail?.id !== sessionId
+    )
+      return;
+    queueDispatchRef.current = true;
+    setQueuedMessages((current) => current.filter((item) => item.requestId !== next.requestId));
+    void send({ queued: next }).finally(() => {
+      queueDispatchRef.current = false;
+    });
+  }, [
+    queuedMessages,
+    processing,
+    uploading,
+    loadingDetail,
+    editable,
+    error,
+    queuePaused,
+    summary?.lifecycle,
+    sessionId,
+    detail,
+  ]);
+
   const showRemoteEcho = Boolean(
     remoteEcho &&
     remoteEcho.sessionId === sessionId &&
     !hasPersistedRemoteEcho(detail?.messages ?? [], remoteEcho)
   );
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const reloadMessages = useCallback(async () => {
+    await loadDetail();
+  }, [loadDetail]);
+  const selectSuggestion = useCallback((suggestion: string) => {
+    setDraft(suggestion);
+    requestAnimationFrame(() => void sendRef.current({ rawMessage: suggestion }));
+  }, []);
   const messageHistory = useMemo(
     () => associateToolHistory(detail?.messages ?? [], detail?.platform, turnHistory),
     [detail?.messages, detail?.platform, turnHistory]
@@ -1586,67 +1806,82 @@ function ChatPane({
     >
       <div className="pane-heading">
         <header
-          className={`pane-header ${sessionId?.startsWith('secret_') ? 'secret-pane-header' : ''}`}
+          className={`pane-header ${isSecretConversationId(sessionId) ? 'secret-pane-header' : ''}`}
         >
-          <button
-            type="button"
-            className={sessionId ? 'pane-title' : 'pane-title empty'}
-            onClick={openRenameDialog}
-            disabled={!sessionId}
-          >
-            {resolveDisplayedSessionTitle(summary?.title, detail?.title) ||
-              linkedDraft?.name ||
-              '(empty)'}
-          </button>
-          {sessionId?.startsWith('secret_') && (
-            <span className="secret-mode-label">シークレット · Webのみ</span>
-          )}
-          {summary && (
-            <span
-              className={`pane-backend-badge source-${summary.backend?.source ?? 'session'}`}
-              title={modelExecutionLabel(summary.modelExecution, summary.backend)}
+          <div className="pane-header-main">
+            <button
+              type="button"
+              className={sessionId ? 'pane-title' : 'pane-title empty'}
+              onClick={openRenameDialog}
+              disabled={!sessionId}
             >
-              {modelExecutionLabel(summary.modelExecution, summary.backend)}
-            </span>
-          )}
-          {externalChatLink && (
-            <a
-              className="pane-external-chat"
-              href={externalChatLink.url}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={`元の${platformLabel(externalChatLink.platform)}を開く`}
-            >
-              {platformLabel(externalChatLink.platform)} ↗
-            </a>
-          )}
-          {(summary || detail) &&
-            (summary?.lifecycle ?? detail?.lifecycle) !== 'closed' &&
-            sessionId && (
-              <button
-                type="button"
-                className="pane-complete"
-                onClick={() =>
-                  onComplete(
-                    {
-                      id: sessionId,
-                      isActive: busy || Boolean(summary?.isActive ?? detail?.isActive),
-                    },
-                    pane.key
-                  )
-                }
-              >
-                {sessionId.startsWith('secret_') ? '終了して破棄' : '完了して閉じる'}
-              </button>
+              {resolveDisplayedSessionTitle(summary?.title, detail?.title) ||
+                linkedDraft?.name ||
+                '(empty)'}
+            </button>
+            {isSecretConversationId(sessionId) && (
+              <span className="secret-mode-label">シークレット · Webのみ</span>
             )}
-          <button
-            type="button"
-            className="pane-close"
-            aria-label="ペインを閉じる"
-            onClick={onClose}
-          >
-            ×
-          </button>
+            {summary && (
+              <span
+                className={`pane-backend-badge source-${summary.backend?.source ?? 'session'}`}
+                title={modelExecutionLabel(summary.modelExecution, summary.backend)}
+              >
+                {modelExecutionLabel(summary.modelExecution, summary.backend)}
+              </span>
+            )}
+          </div>
+          {petAgentId && (
+            <ConversationPet
+              key={JSON.stringify([sessionId, petAgentId])}
+              agentId={petAgentId}
+              pose={petPose}
+              revision={detail?.messages.at(-1)?.id}
+            />
+          )}
+          <div className="pane-header-actions">
+            {externalChatLink && (
+              <a
+                className="pane-external-chat"
+                href={externalChatLink.url}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`元の${platformLabel(externalChatLink.platform)}を開く`}
+              >
+                {platformLabel(externalChatLink.platform)} ↗
+              </a>
+            )}
+            {(summary || detail) &&
+              (summary?.lifecycle ?? detail?.lifecycle) !== 'closed' &&
+              sessionId && (
+                <button
+                  type="button"
+                  className="pane-complete"
+                  disabled={lifecyclePending}
+                  onClick={() =>
+                    onComplete(
+                      {
+                        id: sessionId,
+                        title: summary?.title || detail?.title,
+                        canReopen: detail?.canReopen ?? summary?.canReopen,
+                        isActive: busy || Boolean(summary?.isActive ?? detail?.isActive),
+                      },
+                      pane.key
+                    )
+                  }
+                >
+                  {isSecretConversationId(sessionId) ? '終了して破棄' : '完了して閉じる'}
+                </button>
+              )}
+            <button
+              type="button"
+              className="pane-close"
+              aria-label="ペインを閉じる"
+              onClick={onClose}
+            >
+              ×
+            </button>
+          </div>
         </header>
         <div className="pane-model-info">
           {sessionId && <ModelHistory history={detail?.modelHistory} />}
@@ -1672,11 +1907,7 @@ function ChatPane({
             セッションを選択
             <br />
             または
-            <button
-              type="button"
-              className="empty-cta"
-              onClick={() => runPaneAction(() => createSession())}
-            >
+            <button type="button" className="empty-cta" onClick={onCreateConversation}>
               ＋ 新しい会話
             </button>
           </div>
@@ -1684,7 +1915,7 @@ function ChatPane({
         {linkedDraft && !showRemoteEcho && (
           <div className="empty-state">{linkedDraft.name}の新しい会話</div>
         )}
-        {sessionId?.startsWith('secret_') && (
+        {isSecretConversationId(sessionId) && (
           <div className="secret-notice" role="status">
             <span>会話の保存を抑えています。終了・削除・サーバー再起動で会話を破棄します。</span>
             チャットサービス・AI提供元の記録、添付・作成ファイルは残る場合があります。
@@ -1714,20 +1945,16 @@ function ChatPane({
           <MessageView
             key={message.id || `${message.role}-${index}`}
             message={message}
-            history={messageHistory[index] ?? []}
+            history={messageHistory[index] ?? EMPTY_TURN_HISTORY}
             sessionId={sessionId || ''}
             mutable={Boolean(detail)}
             linked={message.id === linkedMessageId}
+            webConversation={detail.platform === 'web'}
             suggestionsEnabled={editable}
             completionShowElapsed={config.completionShowElapsed}
-            onReload={async () => {
-              await loadDetail();
-            }}
+            onReload={reloadMessages}
             onError={setError}
-            onSuggestion={(suggestion) => {
-              setDraft(suggestion);
-              requestAnimationFrame(() => void send(suggestion));
-            }}
+            onSuggestion={selectSuggestion}
           />
         ))}
         {showRemoteEcho && remoteEcho && (
@@ -1821,37 +2048,51 @@ function ChatPane({
           />
         </div>
       )}
-      {!linkedConversation && shouldShowContinuationActions(detail) && detail && (
-        <div className="resume-bar">
-          <span>
-            {detail.lifecycle === 'closed'
-              ? 'このSessionはClosedです。履歴を引き継いで再開できます'
-              : discordRemoteMode
-                ? `この入力は元の${platformLabel(detail.platform)}へ送信されます`
-                : `${platformLabel(detail.platform)} の会話は読み取り専用です`}
-          </span>
-          <div className="resume-actions">
-            {(detail.platform === 'discord' || detail.platform === 'slack') && (
-              <button
-                type="button"
-                aria-pressed={discordComposeEnabled}
-                onClick={() => {
-                  setDiscordComposeEnabled((current) => !current);
-                  requestAnimationFrame(() => draftRef.current?.focus());
-                }}
-              >
-                {discordComposeEnabled
-                  ? `${platformLabel(detail.platform)}送信をやめる`
-                  : `この${platformLabel(detail.platform)}で続ける`}
-              </button>
-            )}
-            <button type="button" onClick={() => runPaneAction(resumeSession)}>
-              Web会話として分岐
-            </button>
+      {detail &&
+        ((detail.lifecycle === 'closed' && detail.canReopen) ||
+          (!linkedConversation && shouldShowContinuationActions(detail))) && (
+          <div className="resume-bar">
+            <span>
+              {detail.lifecycle === 'closed'
+                ? 'この会話は完了しています。履歴を引き継いで再開できます'
+                : discordRemoteMode
+                  ? `この入力は元の${platformLabel(detail.platform)}へ送信されます`
+                  : `${platformLabel(detail.platform)} の会話は読み取り専用です`}
+            </span>
+            <div className="resume-actions">
+              {detail.lifecycle === 'closed' && detail.canReopen && sessionId && (
+                <button
+                  type="button"
+                  disabled={lifecyclePending}
+                  onClick={() => void onReopen(sessionId)}
+                >
+                  作業中に戻す
+                </button>
+              )}
+              {!linkedConversation &&
+                (detail.platform === 'discord' || detail.platform === 'slack') && (
+                  <button
+                    type="button"
+                    aria-pressed={discordComposeEnabled}
+                    onClick={() => {
+                      setDiscordComposeEnabled((current) => !current);
+                      requestAnimationFrame(() => draftRef.current?.focus());
+                    }}
+                  >
+                    {discordComposeEnabled
+                      ? `${platformLabel(detail.platform)}送信をやめる`
+                      : `この${platformLabel(detail.platform)}で続ける`}
+                  </button>
+                )}
+              {!linkedConversation && (
+                <button type="button" onClick={() => runPaneAction(resumeSession)}>
+                  Web会話として分岐
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
-      {pendingFiles.length > 0 && !busy && (
+        )}
+      {pendingFiles.length > 0 && (
         <div className="attachment-tray">
           {pendingFiles.map((file, index) => (
             <div className="attachment" key={`${file.path}-${index}`}>
@@ -1868,21 +2109,64 @@ function ChatPane({
           ))}
         </div>
       )}
+      {sessionQueue.length > 0 && (
+        <div className="pane-send-queue" aria-label="送信待ち">
+          <p>送信待ち {sessionQueue.length}件（この画面を開いている間、順番に送信）</p>
+          {(queuePaused || error) && (
+            <button
+              type="button"
+              onClick={() => {
+                setQueuePaused(false);
+                setError('');
+              }}
+            >
+              待機中の送信を再開
+            </button>
+          )}
+          <ol>
+            {sessionQueue.map((item) => (
+              <li key={item.requestId}>
+                <span>{item.message || item.files.map((file) => file.name).join(', ')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    item.files.forEach(
+                      (file) => file.localUrl && URL.revokeObjectURL(file.localUrl)
+                    );
+                    setQueuedMessages((current) =>
+                      current.filter((entry) => entry.requestId !== item.requestId)
+                    );
+                  }}
+                >
+                  予約をキャンセル
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
       <UserQuestions key={sessionId} sessionId={sessionId} active={processing} />
       <form
         className={processing ? 'pane-input-area busy' : 'pane-input-area'}
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
-          if (composerActive) return;
-          void send();
+          submitComposer();
         }}
       >
         <div className="pane-command-shell">
+          {linkedDraft && (
+            <p className="pane-destination" role="status">
+              投稿先：{platformLabel(linkedDraft.channel.platform)} /{' '}
+              {destinationName?.draft === linkedDraft
+                ? destinationName.name
+                : `チャンネルID ${linkedDraft.channel.channelId}`}
+            </p>
+          )}
           <div className="pane-composer">
             <button
               type="button"
               className="pane-command-btn"
-              disabled={!editable || processing || discordRemoteMode}
+              disabled={!editable || processing || uploading}
               aria-label="コマンドとスキルを選択"
               aria-expanded={paletteOpen}
               onClick={() => {
@@ -1898,7 +2182,7 @@ function ChatPane({
             <button
               type="button"
               className="pane-attach-btn"
-              disabled={!editable || processing || uploading}
+              disabled={!editable || uploading}
               onClick={() => fileInputRef.current?.click()}
               aria-label="ファイルを添付"
             >
@@ -1925,20 +2209,24 @@ function ChatPane({
                 event.target.value = '';
               }}
             />
-            <ComposerContributions
-              ref={composerRef}
-              extensions={composerExtensions}
-              contextKey={`${pane.key}:${sessionId || ''}:${projectId || ''}`}
-              disabled={!editable || processing || uploading || !active}
-              onText={(text, previous) =>
-                setDraft((value) => applyComposerSnapshot(value, previous, text))
-              }
-              onActive={setComposerActive}
-              onStart={() => {
-                draftRef.current?.blur();
-                setPaletteOpen(false);
-              }}
-            />
+            {composerExtensions.length > 0 && (
+              <Suspense fallback={null}>
+                <ComposerContributions
+                  ref={composerRef}
+                  extensions={composerExtensions}
+                  contextKey={`${pane.key}:${sessionId || ''}:${projectId || ''}`}
+                  disabled={!editable || uploading || !active}
+                  onText={(text, previous) =>
+                    setDraft((value) => applyComposerSnapshot(value, previous, text))
+                  }
+                  onActive={setComposerActive}
+                  onStart={() => {
+                    draftRef.current?.blur();
+                    setPaletteOpen(false);
+                  }}
+                />
+              </Suspense>
+            )}
             <textarea
               ref={draftRef}
               className="pane-input"
@@ -1952,7 +2240,7 @@ function ChatPane({
                       ? 'メッセージを入力'
                       : 'セッションを選択するか、新しい会話を開始'
               }
-              disabled={!editable || processing}
+              disabled={!editable}
               value={draft}
               onPaste={(event) => {
                 const images = Array.from(event.clipboardData.items)
@@ -1961,13 +2249,16 @@ function ChatPane({
                   .filter((file): file is File => file !== null);
                 if (!images.length) return;
                 event.preventDefault();
-                if (!editable || processing || uploading) return;
+                if (!editable || uploading) return;
                 void uploadFiles(images);
               }}
               onChange={(event) => {
                 composerRef.current?.cancel();
-                setDraft(event.target.value);
-                setPaletteOpen(event.target.value.startsWith('/'));
+                const value = event.target.value;
+                setDraft(value);
+                setPaletteOpen(
+                  (current) => (!discordRemoteMode || current) && value.startsWith('/')
+                );
               }}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -1982,7 +2273,12 @@ function ChatPane({
                   setPaletteOpen(false);
                   return;
                 }
-                if (event.key === 'Enter' && !event.shiftKey && !isMobile() && !paletteOpen) {
+                if (
+                  event.key === 'Enter' &&
+                  !event.shiftKey &&
+                  (!isMobile() || event.ctrlKey || event.metaKey) &&
+                  !paletteOpen
+                ) {
                   event.preventDefault();
                   event.currentTarget.form?.requestSubmit();
                 }
@@ -1991,8 +2287,11 @@ function ChatPane({
           </div>
           <CommandPalette
             sessionId={sessionId}
-            value={draft}
-            open={paletteOpen && active && !discordRemoteMode}
+            skillsOnly={discordRemoteMode}
+            agentId={linkedDraft?.agentId}
+            projectId={linkedDraft?.projectId}
+            value={draft.startsWith('/') ? draft : '/'}
+            open={paletteOpen && active && editable && !processing && !uploading}
             onChange={(value) => {
               composerRef.current?.cancel();
               setDraft(value);
@@ -2002,21 +2301,20 @@ function ChatPane({
             onExecute={executeCommand}
           />
         </div>
-        {processing ? (
+        {processing && (
           <button type="button" className="pane-stop action-btn" onClick={() => void stopChat()}>
             停止
           </button>
-        ) : (
-          <button
-            type="submit"
-            className="pane-send action-btn"
-            disabled={
-              (!draft.trim() && !pendingFiles.length) || uploading || !editable || composerActive
-            }
-          >
-            送信
-          </button>
         )}
+        <button
+          type="submit"
+          className="pane-send action-btn"
+          disabled={
+            (!draft.trim() && !pendingFiles.length) || uploading || !editable || composerActive
+          }
+        >
+          {processing || sessionQueue.length ? '完了後に送信' : '送信'}
+        </button>
         {processing && config.timeoutExtendEnabled && (
           <button
             type="button"
@@ -2087,19 +2385,6 @@ function ChatPane({
           if (!renaming) setRenameDialogOpen(false);
         }}
         onConfirm={() => void confirmRename()}
-      />
-      <ConfirmDialog
-        open={Boolean(restartConfirmation)}
-        title="xangiを再起動"
-        description={restartConfirmation?.message || 'xangiを再起動しますか？'}
-        confirmLabel="再起動"
-        busyLabel="開始中…"
-        busy={restarting}
-        variant="danger"
-        onCancel={() => {
-          if (!restarting) setRestartConfirmation(null);
-        }}
-        onConfirm={() => void confirmRestart()}
       />
     </section>
   );
@@ -2221,9 +2506,11 @@ function SessionProjectDialog({
 
 function NewChatButton({
   onCreate,
+  disabled,
   children,
 }: {
-  onCreate: (secret?: boolean) => void;
+  onCreate: (secret: boolean) => void;
+  disabled: boolean;
   children?: ReactNode;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
@@ -2240,7 +2527,12 @@ function NewChatButton({
   };
   return (
     <div className="new-chat-control">
-      <button type="button" className="button sidebar-new-chat" onClick={() => select()}>
+      <button
+        type="button"
+        className="button sidebar-new-chat"
+        disabled={disabled}
+        onClick={() => select()}
+      >
         ＋ 新しい会話
       </button>
       <details
@@ -2275,9 +2567,6 @@ function NewChatButton({
         </summary>
         <div className="new-chat-options">
           {children}
-          <button type="button" onClick={() => select()}>
-            通常の会話
-          </button>
           <button type="button" onClick={() => select(true)}>
             シークレット会話<small>Web内だけで会話</small>
           </button>
@@ -2294,7 +2583,23 @@ export function Chat() {
   const [activeKey, setActiveKey] = useState(restored.activeKey);
   const initialHistory = useRef(true);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [lifecycleFilter, setLifecycleFilter] = useState<'all' | 'open' | 'closed'>('all');
+  const [visibleSources, setVisibleSources] = useState<SessionSource[]>(() => {
+    try {
+      return restoreSessionSources(localStorage);
+    } catch {
+      return parseSessionSources(null);
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION_SOURCES_KEY, JSON.stringify(visibleSources));
+    } catch {
+      /* Filtering still works when browser storage is unavailable. */
+    }
+  }, [visibleSources]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [targetsLoaded, setTargetsLoaded] = useState(false);
   const [agents, setAgents] = useState<Project[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState('');
   const [activeAgentId, setActiveAgentId] = useState('');
@@ -2313,40 +2618,7 @@ export function Chat() {
   const [projectName, setProjectName] = useState('');
   const [projectPrompt, setProjectPrompt] = useState('');
   const [projectAgentId, setProjectAgentId] = useState('');
-  const [projectPlatform, setProjectPlatform] = useState<'' | 'discord' | 'slack'>('');
-  const [projectChannelId, setProjectChannelId] = useState('');
-  const [projectChannels, setProjectChannels] = useState<
-    { id: string; name: string; group?: string }[]
-  >([]);
-  const [channelStatus, setChannelStatus] = useState('');
-  const [channelRefresh, setChannelRefresh] = useState(0);
   const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    setProjectChannels([]);
-    if (!projectPlatform || !projectFormOpen) {
-      setChannelStatus('');
-      return;
-    }
-    setChannelStatus('チャンネルを読み込み中…');
-    requestJson<{ channels: { id: string; name: string; group?: string }[]; message?: string }>(
-      `/api/runtime-settings/channels?platform=${projectPlatform}`
-    )
-      .then((result) => {
-        if (!cancelled) {
-          setProjectChannels(result.channels);
-          setChannelStatus(
-            result.message || (result.channels.length ? '' : '利用できるチャンネルがありません')
-          );
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) setChannelStatus(error instanceof Error ? error.message : String(error));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectPlatform, projectFormOpen, channelRefresh]);
   const [savingProject, setSavingProject] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
@@ -2357,6 +2629,7 @@ export function Chat() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true'
   );
+  const sidebarResize = useSidebarResize(!sidebarCollapsed);
   const [busyPanes, setBusyPanes] = useState<Record<string, boolean>>({});
   const [config, setConfig] = useState<Config>({
     uploadAccept: null,
@@ -2370,6 +2643,18 @@ export function Chat() {
   const [deletingSession, setDeletingSession] = useState(false);
   const [sessionToComplete, setSessionToComplete] = useState<SessionCompletionTarget | null>(null);
   const [completingSession, setCompletingSession] = useState(false);
+  const [reopeningSession, setReopeningSession] = useState(false);
+  const lifecycleActionRef = useRef(false);
+  const [undoCompletion, setUndoCompletion] = useState<SessionCompletionTarget | null>(null);
+  const undoButtonRef = useRef<HTMLButtonElement>(null);
+  const [lifecycleError, setLifecycleError] = useState('');
+  useEffect(() => {
+    if (undoCompletion && !completingSession && !reopeningSession) {
+      undoButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [undoCompletion, completingSession, reopeningSession]);
+  const panesRef = useRef(panes);
+  panesRef.current = panes;
   const [sessionToMove, setSessionToMove] = useState<Session | null>(null);
   const [moveProjectId, setMoveProjectId] = useState('');
   const [movingSession, setMovingSession] = useState(false);
@@ -2377,22 +2662,22 @@ export function Chat() {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const sessionsRef = useRef<Session[]>([]);
   const queryRef = useRef('');
-  const searchTimerRef = useRef<number | undefined>(undefined);
-  const skipInitialSearchRef = useRef(true);
+  const cancelInitialListFallback = useRef<(() => void) | undefined>(undefined);
   const loadRequestRef = useRef(0);
   const paneAbortersRef = useRef<Record<string, () => void>>({});
 
   const loadSessions = useCallback(
-    async (offset = 0, q = query, append = false) => {
+    async (offset = 0, q = query, append = false, signal?: AbortSignal) => {
       const requestId = ++loadRequestRef.current;
       const params = new URLSearchParams({ limit: '100', offset: String(offset) });
       if (q.trim()) params.set('q', q.trim());
+      if (lifecycleFilter !== 'all') params.set('lifecycle', lifecycleFilter);
       if (activeProjectId) params.set('projectId', activeProjectId);
       if (activeAgentId) params.set('agentId', activeAgentId);
       setSearching(true);
       try {
-        const data = await requestJson<SessionsResponse>(`/api/sessions?${params}`);
-        if (requestId !== loadRequestRef.current) return;
+        const data = await requestJson<SessionsResponse>(`/api/sessions?${params}`, { signal });
+        if (signal?.aborted || requestId !== loadRequestRef.current) return;
         setSessions((current) => {
           const next = append
             ? [
@@ -2406,28 +2691,35 @@ export function Chat() {
         setNextOffset(data.meta?.hasMore ? data.meta.nextOffset : undefined);
         setNotice('');
       } catch (cause) {
-        if (requestId !== loadRequestRef.current) return;
+        if (signal?.aborted || requestId !== loadRequestRef.current) return;
         setNotice(cause instanceof Error ? cause.message : String(cause));
       } finally {
         if (requestId === loadRequestRef.current) setSearching(false);
       }
     },
-    [activeProjectId, activeAgentId, query]
+    [activeProjectId, activeAgentId, lifecycleFilter, query]
   );
+
+  const initialListLoader = useRef(loadSessions);
 
   useEffect(() => {
     void Promise.all([
-      loadSessions(0, '', false),
       requestJson<Config>('/api/config').then(setConfig),
-      requestJson<{ agents: Project[] }>('/api/agents').then((r) => setAgents(r.agents)),
       requestJson<{ teams: { id: string; name: string }[] }>('/api/teams').then((r) =>
         setTeams(r.teams)
       ),
-      requestJson<ProjectsResponse>('/api/projects').then((result) => {
-        setProjects(result.projects);
+      Promise.all([
+        requestJson<{ agents: Project[] }>('/api/agents'),
+        requestJson<ProjectsResponse>('/api/projects'),
+      ]).then(([agentResult, projectResult]) => {
+        setAgents(agentResult.agents);
+        setProjects(projectResult.projects);
         setActiveProjectId((current) =>
-          current && !result.projects.some((project) => project.id === current) ? '' : current
+          current && !projectResult.projects.some((project) => project.id === current)
+            ? ''
+            : current
         );
+        setTargetsLoaded(true);
       }),
     ]).catch((cause: unknown) => setNotice(cause instanceof Error ? cause.message : String(cause)));
   }, []);
@@ -2475,7 +2767,14 @@ export function Chat() {
     const source = new EventSource(`/api/sessions/stream?${streamParams}`);
     source.addEventListener('sessions', (event) => {
       const data = JSON.parse((event as MessageEvent<string>).data) as SessionsResponse;
+      // The stream is unfiltered by lifecycle. Refresh through the filtered API so
+      // transitions, counts and pagination stay consistent, including during search.
+      if (lifecycleFilter !== 'all') {
+        void loadSessions(0, queryRef.current, false);
+        return;
+      }
       if (queryRef.current.trim()) return;
+      cancelInitialListFallback.current?.();
       const hadAdditionalPages = sessionsRef.current.length > data.sessions.length;
       setSessions((current) => {
         const incoming = new Map(data.sessions.map((session) => [session.id, session]));
@@ -2487,7 +2786,7 @@ export function Chat() {
       setNextOffset((current) =>
         hadAdditionalPages ? current : data.meta?.hasMore ? data.meta.nextOffset : undefined
       );
-      setRefreshVersion((current) => current + 1);
+      // Body changes are tracked per session by transcriptRevision.
     });
     source.addEventListener('activity_snapshot', (event) => {
       const data = JSON.parse((event as MessageEvent<string>).data) as {
@@ -2499,40 +2798,56 @@ export function Chat() {
       const platform = data.threadId.slice(0, separator);
       const contextKey = data.threadId.slice(separator + 1);
       setSessions((current) => {
-        const next = current
-          .map((session) => {
-            const matched =
-              session.platform === platform &&
-              (platform === 'web' ? session.id === contextKey : session.contextKey === contextKey);
-            return matched
-              ? {
-                  ...session,
-                  isActive: data.activity.active,
-                  updatedAt: new Date(data.activity.updatedAt || Date.now()).toISOString(),
-                  activity: data.activity,
-                }
-              : session;
-          })
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        const matches = (session: Session) =>
+          session.platform === platform &&
+          (platform === 'web' ? session.id === contextKey : session.contextKey === contextKey);
+        const firstMatch = current.findIndex(matches);
+        if (firstMatch === -1) return current;
+        const updatedAt = new Date(data.activity.updatedAt || Date.now()).toISOString();
+        const next = current.slice();
+        for (let index = firstMatch; index < next.length; index++) {
+          if (matches(next[index])) {
+            next[index] = {
+              ...next[index],
+              isActive: data.activity.active,
+              updatedAt,
+              activity: data.activity,
+            };
+          }
+        }
+        next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         sessionsRef.current = next;
         return next;
       });
-      if (!data.activity.active) setRefreshVersion((current) => current + 1);
+      // Each pane observes its own active -> idle transition.
     });
-    source.onopen = () => setNotice('');
+    let opened = false;
+    source.onopen = () => {
+      setNotice('');
+      if (opened) setRefreshVersion((current) => current + 1);
+      opened = true;
+    };
     source.onerror = () => setNotice('更新ストリームを再接続しています');
     return () => source.close();
-  }, [activeProjectId, activeAgentId]);
+  }, [activeProjectId, activeAgentId, lifecycleFilter]);
 
   useEffect(() => {
-    if (skipInitialSearchRef.current) {
-      skipInitialSearchRef.current = false;
-      return;
-    }
-    window.clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = window.setTimeout(() => void loadSessions(0, query, false), 180);
-    return () => window.clearTimeout(searchTimerRef.current);
-  }, [activeProjectId, activeAgentId, query]);
+    const controller = new AbortController();
+    const initial = loadSessions === initialListLoader.current;
+    // The stream carries the first page. Fall back to the list API if it is delayed
+    // or blocked by a proxy. Search and filter changes still use the list API.
+    const timer = window.setTimeout(
+      () => void loadSessions(0, query, false, controller.signal),
+      initial ? 150 : 180
+    );
+    const cancel = () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      if (initial) cancelInitialListFallback.current = undefined;
+    };
+    if (initial) cancelInitialListFallback.current = cancel;
+    return cancel;
+  }, [loadSessions, query]);
 
   function addPane(sessionId: string | null = null): PaneDescriptor | null {
     if (panes.length >= MAX_PANES) return null;
@@ -2591,7 +2906,7 @@ export function Chat() {
     } else {
       setPanes((current) =>
         current.map((pane) =>
-          pane.key === activeKey ? { ...pane, sessionId, draftProjectId: undefined } : pane
+          pane.key === activeKey ? { ...pane, sessionId, linkedDraft: undefined } : pane
         )
       );
     }
@@ -2612,12 +2927,22 @@ export function Chat() {
     return () => window.removeEventListener('popstate', restore);
   });
 
-  async function createSession(secret = false) {
+  function selectAgent(id: string) {
+    setSelectedAgentId(id);
+    setActiveAgentId(id);
+    setActiveProjectId('');
     setAgentViewOpen(false);
     setProjectViewOpen(false);
     setProjectFormOpen(false);
-    const active = panes.find((pane) => pane.key === activeKey);
-    const needsNewPane = !active || Boolean(busyPanes[activeKey]);
+  }
+
+  async function createSession(secret = false, paneKey = activeKey) {
+    if (!targetsLoaded) return;
+    setAgentViewOpen(false);
+    setProjectViewOpen(false);
+    setProjectFormOpen(false);
+    const active = panes.find((pane) => pane.key === paneKey);
+    const needsNewPane = !active || Boolean(busyPanes[paneKey]);
     let targetKey = active?.key || '';
     if (needsNewPane) {
       const newPane = addPane();
@@ -2629,12 +2954,18 @@ export function Chat() {
       }
       targetKey = newPane.key;
     }
-    const project = projects.find((p) => p.id === activeProjectId);
-    if (project?.channel && !secret) {
+    if (!secret && linkedAgentId && linkedWorkChannel) {
+      const linkedDraft = {
+        projectId: activeProject?.id,
+        agentId: linkedAgentId,
+        name:
+          activeProject?.name ||
+          agents.find((agent) => agent.id === linkedAgentId)?.name ||
+          '作業チャンネル',
+        channel: linkedWorkChannel,
+      };
       setPanes((current) =>
-        current.map((p) =>
-          p.key === targetKey ? { ...p, sessionId: null, draftProjectId: project.id } : p
-        )
+        current.map((p) => (p.key === targetKey ? { ...p, sessionId: null, linkedDraft } : p))
       );
       setActiveKey(targetKey);
       setSidebarOpen(false);
@@ -2652,7 +2983,7 @@ export function Chat() {
       setPanes((current) =>
         current.map((pane) =>
           pane.key === targetKey
-            ? { ...pane, sessionId: result.sessionId, draftProjectId: undefined }
+            ? { ...pane, sessionId: result.sessionId, linkedDraft: undefined }
             : pane
         )
       );
@@ -2669,8 +3000,6 @@ export function Chat() {
     setProjectName('');
     setProjectPrompt('');
     setProjectAgentId('');
-    setProjectPlatform('');
-    setProjectChannelId('');
     setProjectFormOpen(true);
   }
 
@@ -2682,8 +3011,6 @@ export function Chat() {
     setProjectName(project.name);
     setProjectPrompt(project.prompt);
     setProjectAgentId(project.defaultAgentId || '');
-    setProjectPlatform(project.channel?.platform || '');
-    setProjectChannelId(project.channel?.channelId || '');
     setProjectFormOpen(true);
   }
 
@@ -2696,9 +3023,6 @@ export function Chat() {
         name: projectName.trim(),
         prompt: projectPrompt.trim(),
         defaultAgentId: projectAgentId || null,
-        channel: projectPlatform
-          ? { platform: projectPlatform, channelId: projectChannelId }
-          : null,
       };
       const base = '/api/projects';
       const endpoint = editingProjectId ? `${base}/${encodeURIComponent(editingProjectId)}` : base;
@@ -2768,19 +3092,29 @@ export function Chat() {
   }
 
   async function completeSession(target: SessionCompletionTarget, force: boolean) {
-    if (completingSession) return;
+    if (lifecycleActionRef.current) return;
+    lifecycleActionRef.current = true;
     setCompletingSession(true);
+    setLifecycleError('');
     try {
       await requestJson(`/api/sessions/${encodeURIComponent(target.session.id)}/close`, {
         ...jsonInit('POST', { force }),
       });
       setSessionToComplete(null);
+      setUndoCompletion(
+        !isSecretConversationId(target.session.id) && target.session.canReopen !== false
+          ? target
+          : null
+      );
+      setRefreshVersion((current) => current + 1);
       if (target.paneKey) closePaneNow(target.paneKey);
       await loadSessions(0, query, false);
       setNotice(
-        target.session.id.startsWith('secret_')
+        isSecretConversationId(target.session.id)
           ? 'シークレット会話を破棄しました'
-          : 'Sessionを完了しました'
+          : target.session.canReopen === false
+            ? 'Sessionを完了しました'
+            : ''
       );
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409 && !force) {
@@ -2790,7 +3124,48 @@ export function Chat() {
         setNotice(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {
+      lifecycleActionRef.current = false;
       setCompletingSession(false);
+    }
+  }
+
+  async function reopenSession(sessionId: string, restorePane = false) {
+    if (lifecycleActionRef.current) return;
+    lifecycleActionRef.current = true;
+    setReopeningSession(true);
+    setLifecycleError('');
+    try {
+      await requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/reopen`, {
+        method: 'POST',
+      });
+      setUndoCompletion((current) => (current?.session.id === sessionId ? null : current));
+      // Invalidate older list reads; each pane also reloads even if absent from the list.
+      ++loadRequestRef.current;
+      setSessions((current) =>
+        current.map((session) =>
+          session.id === sessionId ? { ...session, lifecycle: 'open' as const } : session
+        )
+      );
+      setRefreshVersion((current) => current + 1);
+      if (restorePane) {
+        const current = panesRef.current;
+        const existing = current.find((pane) => pane.sessionId === sessionId);
+        if (existing) setActiveKey(existing.key);
+        else if (current.length < MAX_PANES) {
+          const restored = nextPane(sessionId);
+          setPanes((panes) => [...panes, restored]);
+          setActiveKey(restored.key);
+        } else {
+          setLifecycleError('作業中に戻しました。ペインが上限のため、一覧から会話を開いてください');
+        }
+      }
+      // A failed refresh must not turn a successful mutation into an apparent failure.
+      await loadSessions(0, query, false);
+    } catch (cause) {
+      setLifecycleError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      lifecycleActionRef.current = false;
+      setReopeningSession(false);
     }
   }
 
@@ -2842,14 +3217,19 @@ export function Chat() {
   const grouped = useMemo(() => {
     const result: Array<{ label: string; sessions: Session[] }> = [];
     for (const session of sessions) {
+      if (!visibleSources.includes(sessionSource(session))) continue;
+      if (lifecycleFilter !== 'all' && session.lifecycle !== lifecycleFilter) continue;
       const label = dateGroup(session.updatedAt);
       const group = result[result.length - 1];
       if (group?.label === label) group.sessions.push(session);
       else result.push({ label, sessions: [session] });
     }
     return result;
-  }, [sessions]);
+  }, [sessions, visibleSources, lifecycleFilter]);
   const activeProject = projects.find((project) => project.id === activeProjectId);
+  const linkedAgentId = activeProject ? activeProject.defaultAgentId : selectedAgentId;
+  const linkedWorkChannel = agents.find((agent) => agent.id === linkedAgentId)?.workChannel;
+  const editedWorkChannel = agents.find((agent) => agent.id === projectAgentId)?.workChannel;
   const projectNames = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
     [projects]
@@ -2858,6 +3238,25 @@ export function Chat() {
     '(max-width: 768px), (max-height: 500px) and (hover: none)'
   ).matches;
   const sidebarVisible = compactSidebar ? sidebarOpen : !sidebarCollapsed;
+  const undoInSidebar = sidebarVisible && !undoCompletion?.paneKey;
+  const undoNotice = undoCompletion ? (
+    <div className="monitor-undo chat-undo" role="status">
+      <span>「{undoCompletion.session.title || undoCompletion.session.id}」を完了しました</span>
+      <button
+        type="button"
+        ref={undoButtonRef}
+        disabled={completingSession || reopeningSession}
+        onClick={() =>
+          void reopenSession(undoCompletion.session.id, Boolean(undoCompletion.paneKey))
+        }
+      >
+        元に戻す
+      </button>
+      <button type="button" aria-label="変更通知を閉じる" onClick={() => setUndoCompletion(null)}>
+        ×
+      </button>
+    </div>
+  ) : null;
 
   return (
     <main
@@ -2865,12 +3264,14 @@ export function Chat() {
         'app-shell',
         `pane-count-${panes.length}`,
         sidebarCollapsed ? 'sidebar-collapsed' : '',
+        sidebarResize.resizing ? 'sidebar-resizing' : '',
       ]
         .filter(Boolean)
         .join(' ')}
+      style={{ '--chat-sidebar-width': `${sidebarResize.width}px` } as CSSProperties}
     >
       <AppTopbar current="chat" />
-      <aside className={sidebarOpen ? 'sidebar open' : 'sidebar'}>
+      <aside id="chat-sidebar" className={sidebarOpen ? 'sidebar open' : 'sidebar'}>
         <div className="sidebar-header sidebar-drawer-header">
           <button
             type="button"
@@ -2911,7 +3312,10 @@ export function Chat() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <NewChatButton onCreate={(secret) => void createSession(secret)}>
+          <NewChatButton
+            disabled={!targetsLoaded}
+            onCreate={(secret) => void createSession(secret)}
+          >
             {!activeProject && (
               <div className="new-conversation-agent">
                 <label>
@@ -2924,7 +3328,7 @@ export function Chat() {
                       if (activeAgentId) setActiveAgentId(e.target.value);
                     }}
                   >
-                    <option value="">xangiの既定設定</option>
+                    <option value="">担当指定なし</option>
                     {agents.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
@@ -2946,12 +3350,29 @@ export function Chat() {
             )}
           </NewChatButton>
         </div>
+        {undoInSidebar && undoNotice}
         <div className="sidebar-scroll">
           <SidebarProjects
             projects={projects}
             activeId={activeProjectId}
+            agentActive={Boolean(activeAgentId)}
+            agents={
+              <SidebarAgents
+                agents={agents}
+                activeId={activeAgentId}
+                onSelect={selectAgent}
+                onBrowse={() => {
+                  setCatalogQuery('');
+                  setAgentViewOpen(true);
+                  if (compactSidebar) setSidebarOpen(false);
+                }}
+              />
+            }
+            lifecycleFilter={lifecycleFilter}
+            onLifecycleFilterChange={setLifecycleFilter}
             onSelect={(id) => {
               setActiveAgentId('');
+              if (!id && activeAgentId) setSelectedAgentId('');
               setActiveProjectId(id);
               setAgentViewOpen(false);
               setProjectViewOpen(false);
@@ -2973,9 +3394,60 @@ export function Chat() {
             }}
           />
           <div className="sidebar-conversation-heading">
-            <h2>{activeProject?.name || '会話'}</h2>
+            <h2>
+              {activeProject?.name ||
+                agents.find((agent) => agent.id === activeAgentId)?.name ||
+                '会話'}
+            </h2>
+            <details
+              className="session-source-settings"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector('summary')?.focus();
+                }
+              }}
+              onBlur={(event) => {
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
+                  event.currentTarget.open = false;
+              }}
+            >
+              <summary aria-label="会話の表示設定">
+                表示
+                {visibleSources.length < SESSION_SOURCE_FILTERS.length
+                  ? ` ${visibleSources.length}/3`
+                  : ''}
+              </summary>
+              <fieldset>
+                <legend>表示する会話</legend>
+                {SESSION_SOURCE_FILTERS.map((item) => (
+                  <label key={item.value}>
+                    <input
+                      type="checkbox"
+                      checked={visibleSources.includes(item.value)}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setVisibleSources((current) =>
+                          checked
+                            ? [...current, item.value]
+                            : current.filter((value) => value !== item.value)
+                        );
+                      }}
+                    />
+                    {item.label}
+                  </label>
+                ))}
+              </fieldset>
+            </details>
           </div>
           <nav className="session-list" aria-label="セッション一覧">
+            {!grouped.length && !searching && (
+              <p className="session-source-empty" role="status">
+                {visibleSources.length
+                  ? '表示対象の会話はありません。'
+                  : 'すべて非表示です。「表示」から戻せます。'}
+              </p>
+            )}
             {grouped.map((group) => (
               <section className="session-group" key={group.label}>
                 <h2>{group.label}</h2>
@@ -3023,7 +3495,7 @@ export function Chat() {
                           </small>
                         </span>
                       </button>
-                      <div className="session-actions">
+                      <SessionActions title={session.title}>
                         <button
                           type="button"
                           aria-label={`${session.title}を別ペインで開く`}
@@ -3033,7 +3505,7 @@ export function Chat() {
                             else setSidebarOpen(false);
                           }}
                         >
-                          ⊞
+                          ⊞<span className="session-action-label">別ペインで開く</span>
                         </button>
                         {session.isActive && (
                           <button
@@ -3041,7 +3513,7 @@ export function Chat() {
                             aria-label="停止"
                             onClick={() => void stopSession(session.id)}
                           >
-                            ■
+                            ■<span className="session-action-label">停止</span>
                           </button>
                         )}
                         {session.lifecycle !== 'closed' && (
@@ -3049,12 +3521,13 @@ export function Chat() {
                             type="button"
                             aria-label="完了にする"
                             title="完了にする"
+                            disabled={completingSession || reopeningSession}
                             onClick={() => requestSessionCompletion(session)}
                           >
-                            ✓
+                            ✓<span className="session-action-label">完了にする</span>
                           </button>
                         )}
-                        {session.platform === 'web' && (
+                        {session.platform === 'web' && !session.connectionId && (
                           <button
                             type="button"
                             aria-label="Projectへ移動"
@@ -3062,7 +3535,7 @@ export function Chat() {
                             disabled={session.isActive}
                             onClick={() => openMoveSession(session)}
                           >
-                            ▱
+                            ▱<span className="session-action-label">Projectへ移動</span>
                           </button>
                         )}
                         <button
@@ -3070,9 +3543,9 @@ export function Chat() {
                           aria-label="削除"
                           onClick={() => setSessionToDelete(session)}
                         >
-                          ×
+                          ×<span className="session-action-label">削除</span>
                         </button>
-                      </div>
+                      </SessionActions>
                     </div>
                   );
                 })}
@@ -3099,7 +3572,14 @@ export function Chat() {
           </a>
         </footer>
       </aside>
+      {sidebarResize.handle}
       <section className="workspace">
+        {lifecycleError && (
+          <div className="pane-error" role="alert">
+            {lifecycleError}
+          </div>
+        )}
+        {!undoInSidebar && undoNotice}
         {agentViewOpen ? (
           <div className="project-view">
             <header className="project-view-header">
@@ -3111,7 +3591,7 @@ export function Chat() {
                 >
                   ← 会話
                 </button>
-                <h1>Agents</h1>
+                <h1>エージェント</h1>
               </div>
               <a className="project-view-new" href="/settings#agents">
                 エージェント設定
@@ -3144,36 +3624,42 @@ export function Chat() {
                 <span aria-hidden="true">›</span>
               </button>
               {agents.filter(catalogVisible).map((agent) => (
-                <button
-                  type="button"
+                <div
+                  className={
+                    activeAgentId === agent.id
+                      ? 'project-view-row agent-view-row selected'
+                      : 'project-view-row agent-view-row'
+                  }
                   key={agent.id}
-                  className={activeAgentId === agent.id ? 'selected' : ''}
-                  onClick={() => {
-                    setSelectedAgentId(agent.id);
-                    setActiveAgentId(agent.id);
-                    setActiveProjectId('');
-                    setAgentViewOpen(false);
-                    setSidebarOpen(true);
-                  }}
                 >
-                  <span className="project-view-icon" aria-hidden="true">
-                    ◎
-                  </span>
-                  <span className="project-view-copy">
-                    <strong>{agent.name}</strong>
-                    <small>
-                      {[
-                        agent.role,
-                        agent.backend || '全体既定',
-                        agent.model,
-                        agent.workspaceId || 'default',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </small>
-                  </span>
-                  <span aria-hidden="true">›</span>
-                </button>
+                  <button
+                    type="button"
+                    className="project-view-main"
+                    onClick={() => {
+                      selectAgent(agent.id);
+                      setSidebarOpen(true);
+                    }}
+                  >
+                    <AgentAvatar
+                      name={agent.name}
+                      url={agent.avatarUrl}
+                      petPortraitUrl={agent.petPortraitUrl}
+                    />
+                    <span className="project-view-copy">
+                      <strong>{agent.name}</strong>
+                      <small>
+                        {[agent.backend || '全体既定', agent.model].filter(Boolean).join(' · ')}
+                      </small>
+                    </span>
+                  </button>
+                  <a
+                    className="project-view-edit"
+                    href={agentSettingsPath(agent.id)}
+                    aria-label={`${agent.name}の設定`}
+                  >
+                    設定
+                  </a>
+                </div>
               ))}
               {agents.length === 0 && (
                 <p className="project-empty">
@@ -3251,7 +3737,7 @@ export function Chat() {
                     value={projectAgentId}
                     onChange={(e) => setProjectAgentId(e.target.value)}
                   >
-                    <option value="">既定の担当</option>
+                    <option value="">担当指定なし</option>
                     <optgroup label="Agents">
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
@@ -3268,54 +3754,12 @@ export function Chat() {
                     </optgroup>
                   </select>
                 </label>
-                <label>
-                  <span>接続先</span>
-                  <select
-                    value={projectPlatform}
-                    onChange={(e) => {
-                      setProjectPlatform(e.target.value as '' | 'discord' | 'slack');
-                      setProjectChannelId('');
-                    }}
-                  >
-                    <option value="">Webのみ</option>
-                    <option value="discord">Discord</option>
-                    <option value="slack">Slack</option>
-                  </select>
-                </label>
-                {projectPlatform && (
-                  <>
-                    <label>
-                      <span>チャンネル</span>
-                      <select
-                        required
-                        value={projectChannelId}
-                        onChange={(e) => setProjectChannelId(e.target.value)}
-                      >
-                        <option value="">チャンネルを選択</option>
-                        {projectChannelId &&
-                          !projectChannels.some((c) => c.id === projectChannelId) && (
-                            <option value={projectChannelId}>{projectChannelId}（未確認）</option>
-                          )}
-                        {projectChannels.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.group ? `${c.group} / ` : ''}
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <button type="button" onClick={() => setChannelRefresh((n) => n + 1)}>
-                      チャンネルを再読み込み
-                    </button>
-                    {channelStatus && <p role="status">{channelStatus}</p>}
-                  </>
-                )}
                 <p>
-                  保存後に始まる会話へ適用します。接続したチャンネルの新しい会話はこのProjectに表示され、Webからも続きを送信できます。過去ログは取り込みません。
-                </p>
-                <p>
-                  作業場所や使用するAIは<a href="/settings#agents">エージェント設定</a>
-                  で変更できます。
+                  作業チャンネル
+                  {editedWorkChannel
+                    ? ` ${platformLabel(editedWorkChannel.platform)} / ${editedWorkChannel.channelId}`
+                    : ' 未設定'}
+                  。<a href="/settings#agents">エージェント設定</a>で変更できます。
                 </p>
                 <div className="project-form-actions">
                   {editingProjectId && (
@@ -3538,9 +3982,6 @@ export function Chat() {
                   key={pane.key}
                   composerExtensions={composerExtensions}
                   pane={pane}
-                  linkedProject={projects.find(
-                    (p) => p.id === (pane.draftProjectId || activeProjectId)
-                  )}
                   active={pane.key === activeKey}
                   config={config}
                   projectId={activeProjectId || undefined}
@@ -3548,11 +3989,12 @@ export function Chat() {
                   summary={sessions.find((session) => session.id === pane.sessionId)}
                   onFocus={() => setActiveKey(pane.key)}
                   onClose={() => closePane(pane.key)}
+                  onCreateConversation={() => void createSession(false, pane.key)}
                   onSessionChange={(sessionId) =>
                     setPanes((current) =>
                       current.map((item) =>
                         item.key === pane.key
-                          ? { ...item, sessionId, draftProjectId: undefined }
+                          ? { ...item, sessionId, linkedDraft: undefined }
                           : item
                       )
                     )
@@ -3562,6 +4004,8 @@ export function Chat() {
                   }
                   onSessionsInvalidated={() => loadSessions(0, query, false)}
                   onComplete={requestSessionCompletion}
+                  onReopen={reopenSession}
+                  lifecyclePending={completingSession || reopeningSession}
                   refreshVersion={refreshVersion}
                   onAbortReady={(abort) => {
                     if (abort) paneAbortersRef.current[pane.key] = abort;

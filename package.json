@@ -23,7 +23,9 @@
     "xangi": "node dist/cli/xangi-main.js",
     "xangi-cmd": "node --env-file=.env dist/cli/xangi-cmd.js",
     "prepare": "husky",
-    "test:browser:review": "node tests/browser/review-ui-regressions.mjs"
+    "test:browser:review": "node tests/browser/review-ui-regressions.mjs",
+    "test:browser:composer": "node tests/browser/composer-contributions.mjs",
+    "test:browser:markdown": "node tests/browser/markdown-line-breaks.mjs"
   },
   "lint-staged": {
     "{src,web-ui/src}/**/*.{ts,tsx}": [
@@ -44,58 +46,60 @@
   "author": "karaage",
   "license": "MIT",
   "dependencies": {
-    "@github/copilot-sdk": "^1.0.26",
-    "@line/bot-sdk": "^11.3.0",
+    "@github/copilot-sdk": "^1.0.34",
+    "@line/bot-sdk": "^11.5.0",
     "@octokit/auth-app": "^8.3.1",
     "@slack/bolt": "^4.7.3",
     "@slack/web-api": "^7.19.0",
-    "discord.js": "^14.27.0",
+    "discord.js": "^14.28.1",
     "dotenv": "^17.4.2",
-    "grammy": "^1.46.0",
+    "grammy": "^1.48.0",
     "node-cron": "^4.6.0",
     "node-emoji": "^2.2.0",
     "proper-lockfile": "^4.1.2",
     "react-markdown": "^10.1.0",
+    "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "slackify-markdown": "^5.0.0",
-    "undici": "6.29.1",
+    "undici": "6.29.2",
     "unified": "^11.0.5",
-    "ws": "^8.22.0",
+    "ws": "^8.23.2",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/dotenv": "^6.1.1",
     "@types/mdast": "^4.0.4",
-    "@types/node": "^22.20.5",
+    "@types/node": "^22.20.8",
     "@types/proper-lockfile": "^4.1.4",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.2",
-    "@typescript-eslint/eslint-plugin": "^8.72.0",
-    "@typescript-eslint/parser": "^8.72.0",
-    "@vitejs/plugin-react": "^6.1.2",
-    "eslint": "^10.13.0",
-    "eslint-config-prettier": "^10.1.8",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.2.0",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
-    "prettier": "^3.9.10",
+    "prettier": "^3.10.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsx": "^4.23.15",
     "typescript": "^5.7.2",
-    "typescript-eslint": "^8.72.0",
-    "vite": "^8.3.5",
+    "typescript-eslint": "^8.75.0",
+    "vite": "^8.4.2",
     "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.0.0"
   },
   "overrides": {
-    "undici": "6.29.1",
+    "undici": "6.29.2",
     "@github/copilot-sdk": {
       "zod": "4.6.7"
-    }
+    },
+    "minimatch": "11.0.10"
   }
 }

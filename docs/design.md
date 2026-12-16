@@ -6,6 +6,28 @@ xangiのアーキテクチャと設計思想について説明します。
 
 操作方法・設定例・利用時の制限は[使い方](usage.md)にまとめます。この資料には内部構造・保存形式・設計理由を記載し、同じ説明を両方に複製しません。更新時は既存の説明を検索し、必要な箇所からリンクで参照します。日本語版と英語版は、それぞれ同じ役割にそろえます。
 
+拡張作者向けの責任分担、AI実行の方針、現行契約と互換性は[拡張開発ガイド](extension-development.md)を参照してください。
+
+同一originのiframeへの表示属性・テーマ伝達と、用途別の表示方針は[拡張UI開発ガイド（推奨）](extension-ui.md)を参照してください。
+
+## UIの文字と密度の基準（推奨）
+
+サイズは要素の役割と隣接する文字との強弱で選び、セレクタ名だけから一括置換しません。モニターの密な一覧は既存の9〜14pxの階層を維持し、画面名20px・主要数値24pxを使います。お気に入り名は12pxです。feedの一覧はタイトル16px・抜粋14px、tasksの編集本文はPC14px・スマホ16pxを使います。一般的な長文本文16pxを、そのまま一覧の抜粋や編集ペインへ当てはめません。
+
+本体のファイラーを基準に、画面を切り替えても一覧・操作の密度が変わりにくい既定値を使います。拡張名・アイコンは本体の拡張開発ガイドに合わせ、既存IDを自動改名しません。これは新規UI・保守時の推奨で、利用者指定と用途に合う表示を優先します。例外申請や必須SDKは不要です。
+
+- 一覧の主文字・ボタン・ナビ・通常ラベル: 13px（`--xangi-font-ui`）。
+- 日時・説明などの補足: 12px（`--xangi-font-caption`）。短い件数やバッジ: 11px（`--xangi-font-micro`）。主要情報を小さい文字へ押し込みません。
+- 画面名: 18px（`--xangi-font-heading`）。節見出し: 16px（`--xangi-font-section`）。一覧を巨大な見出しで占有しません。
+- 記事・メール・Markdown・会話など読む本文: 16px、行高1.6〜1.75（`--xangi-font-reading`）。長文の見出しは24/18/16pxを目安にします。
+- コード・ファイル編集: 13px、等幅（`--xangi-font-code`）。グラフ等の主要数値は24px（`--xangi-font-metric`）。
+
+本体の操作画面は端末のシステム書体を優先します。会話本文と長文入力欄はInter、system sans-serif、日本語の代替書体を使います。ブラウザの文字拡大を妨げず、親iframeから全子要素へフォントを強制注入しません。各拡張が同名のCSS変数を持ち、単体でも同じ基準を使います。取り込んだレポートHTMLや外部プレビューの本文は書き換えません。
+
+余白は4px単位、薄い境界・中立色と青の操作色、角丸6〜8pxを既存画面に合わせて使います。情報の配置・機能・読み順は維持します。スマホでは入力欄16px、操作領域44px程度を確保し、文字だけでタップ領域を決めません。画面名はPC/スマホとも18pxを基本にし、長文本文を画面幅だけで縮小しません。
+
+PC/スマホ・明暗テーマで、実際のcomputed style、長いラベル、スクロール、フォーカス、入力と戻る操作を確認します。本体の中と単体の両方を確認し、未確認の実機条件を報告します。
+
 ## 概要
 
 xangiは「AI CLI（Claude Code / Codex CLI / OpenCode / Cursor CLI / Grok CLI / Antigravity CLI / GitHub Copilot CLI）やローカルLLM（Ollama等）をチャットプラットフォームから使えるようにするラッパー」です。
@@ -21,6 +43,7 @@ xangiがAIへ渡す固定の指示文は、トークン消費を抑えるため�
 - ユーザーのメッセージ、予約本文、引用、ワークスペースの指示は元の言語・内容を保持します。最終応答の言語はユーザーの希望に従います。
 - 日本語の入力構文や実際のUI文言など、照合に必要な文字列はそのまま扱います。添付の内部ラベルは `[Attachment]` を生成し、読取側は過去の `[添付ファイル]` にも対応します。ファイル名・パス・ユーザー本文は変更しません。未対応の英語構文を例として追加しません。
 - 日本語の利用者向けUI・ドキュメント・開発用コメントを一律に英語化する方針ではありません。内部向け固定文を新規追加・変更するときに、共通プロンプトとツール説明の両方を確認します。
+- ツール結果やエラーへ付加するAI向け固定指示も対象です。例えば秘密情報検知時の `SECRET_AI_WARNING` は英語にし、利用者への警告は利用者の希望言語で行うよう指示します。利用者へ直接表示する停止通知（`SECRET_BLOCK_NOTICE`）とは分けて扱います。
 
 ## アーキテクチャ
 
@@ -85,7 +108,7 @@ flowchart LR
 
 - per-channel / per-thread セッション分離（`contextKey = discord:<channelId>`。スレッド返信モードで新規スレッドを作成できた場合は `discord:<threadId>`）
 - Discord API 投稿先は親チャンネルまたは作成済みスレッド、runner / timeout / Stop / processing 管理は確定済みの `runKey = contextKey` で分離し、同じDiscordチャンネル内の別スレッドを別実行単位として扱う。スレッドのpromptには親チャンネル名/IDとスレッド名/IDを併記し、追加検索なしでどちらも送信先に選べるようにする
-- 通常メッセージとWebからのDiscordセッション継続は、同じ`conversationKey`に実行中または待機中の仕事があれば既存の処理中案内・busy errorで拒否する。一方、schedule / triggerターンは同じkeyの実行中処理の後ろへ受付順のFIFOで待機し、異なるkeyは並列に実行できる。先行処理が失敗しても後続を開始する
+- 通常のDiscord投稿は、同じ`conversationKey`に実行中・待機中の仕事があれば、本人だけが操作できる予約ボタンを提示する。予約はボタンを押した順のFIFOで個別キャンセル可能。未選択の受付期限は15分で、予約はメモリ保持のため再起動で失効する。WebからのDiscordセッション継続は従来どおりbusy errorで拒否する。一方、schedule / triggerターンは同じkeyの実行中処理の後ろへ受付順のFIFOで待機し、異なるkeyは並列に実行できる。先行処理が失敗しても後続を開始する
 - 共有待機列はprocess内メモリだけに保持する非永続queueで、再起動後の復元は行わない。この調停はDiscord経路だけに適用し、Discord以外のplatformの実行規則は変更しない
 - Discord スレッド内の per-channel 設定解決は原則として親チャンネルIDを使う。`CHANNEL_OVERRIDES`（`/backend` / `/llmmode`）、`settings.json`（`/notify` / `/threadmode`）、チャンネル topic 注入は親チャンネル設定を継承する。`/autoreply`だけはスレッドIDへ明示overrideを保存し、未設定時に親チャンネルの値を継承する
 - 既存スレッド内の発言では、Discord の starter message（親チャンネル側の元メッセージ）を `🧵 スレッド元` としてプロンプトに注入し、スレッド履歴だけでは見えない最初の話題にフォーカスする
@@ -108,6 +131,7 @@ flowchart LR
 - Slack API 投稿先は `channelId`、runner / timeout / Stop / processing 管理は `runKey = contextKey` で分離し、同じSlackチャンネル内の別スレッドを別実行単位として扱う
 - backend設定解決は親`channelId`、runner実行は`runKey`を使う。`/backend set/status/reset`は`CHANNEL_OVERRIDES`と起動中resolverを同時更新し、同チャンネル配下の既存スレッドsession / runnerを破棄するため、再起動なしで次のメッセージから切り替わる
 - 同一 `runKey` の実行中は二重起動を抑止し、Slack の `app_mention` と `message` の重複配送は message ts de-dupe と bot mention skip で一本化する
+- `slack-pending-messages.ts` が処理中の通常投稿へ本人限定の予約・キャンセルボタンを提示する。予約は会話キーごとにクリック順のFIFOで実行し、共有会話ロックを取得した予約だけが`processMessage`へロック所有権を渡す。待機予約もbusy判定へ含め、Web入力の割り込みを防ぐ。未選択は15分で失効し、予約はメモリ保持のため再起動で失効する。投稿時の本文・添付を保持し、予約単位の取消と失敗後の後続実行に対応する。ボタン値には本文を入れず、投稿者・チャンネル・予約メッセージの一致を確認する。
 - 実行中は `tool-history.ts` の整形済みツール履歴を表示し、完了後は途中コメントとツールを時系列で `History` ボタンから押した本人だけへ元スレッド内で表示する。ボタンにターン参照を保持するため、プロセス再起動後も永続ログから復元できる
 - スラッシュコマンドとリアクション対応
 - `chat.update` でメッセージ末尾に Stop / 延長 / 残り時間ボタン行を 1 秒粒度で差し替え
@@ -125,9 +149,18 @@ flowchart LR
 `WEB_CHAT_ENABLED=true`ではWeb UIとAPIを配信する。eventsまたはHTTP版inter-instance chatだけを指定したheadless構成でも同じサーバーを起動するが、必要な専用endpoint以外のWeb UI assetとWeb APIは404にする。
 
 - React + TypeScript + Vite の単一画面を `web/app` へbuildし、`WEB_CHAT_PORT` で配信する
+- 各画面はlazy importで分割する。最初の画面のコードが揃うまではHTMLの読み込み表示を使い、準備ができ次第Reactで描画する。build assetは非同期読込・有界cache・gzip・表現別ETagで配信し、会話本文や添付にasset cacheを適用しない。
+- 一覧の候補索引はsession/activity変更・transcript directory監視で失効する。取り逃がした外部変更は最大1秒のcache期限後の次回読込で再走査する。JSONLのtitleとMonitor用originはファイルrevision単位でcacheする。索引再構築時の全走査は残る。REST一覧には`Server-Timing: sessions`を付ける。
+- Chatの初回一覧は更新ストリームの最初のスナップショットで表示し、150ms以内に届かない場合は一覧APIへ切り替える。検索と絞り込みは引き続き一覧APIを使う。Markdownのレンダラーは会話を開くときに本文取得と並行で読み込む。Markdown添付のプレビューも同じレンダラーを使う。
+- Chatは`transcriptRevision`・messageCount・active状態の変更で対象会話だけ本文を取り直す。同じURLの同時詳細GETは共有するが、結果は各ペインへcloneし、完了後はcacheしない。ストリーム表示は50ms単位（backgroundは250ms）で最新状態へまとめ、終端は即flushする。確定メッセージ行はmemoし、scroll observerをdeltaごとに再作成しない。
+- Monitorは`/api/sessions/stream?mode=changes&updatedSince=<ISO>`を使う。初回・再接続は対象期間のclosedと全openを含む完全な`sessions` snapshot、以後は`session_changes`の`upsert`/`removed`を反映し、通知ごとの全ページ再取得を行わない。従来のページ一覧/SSEも維持する。
+- 受付GETの`after`は直前の`JSON.stringify([state, delivery, updatedAt])`。状態が同じなら最大8秒待ち、永続化後の変更通知で即応答する。HTTP切断は待機だけを解除し、実行は取り消さない。通常送信はこれを使い、通信失敗時だけ1秒待ってreceiptを再確認する。受付の同期flushとrequestIdの冪等性は維持する。ブラウザPerformanceには`xangi.detail-read`・`xangi.send-to-accepted`・`xangi.send-to-settled`を記録する。
+- events SSEの低速接続はdeltaをturnごとの最新値へまとめ、保留イベント64件を超えた接続を切断して復旧へ回す。一覧SSEのdirty snapshot方式は維持する。usage probeは全体のin-flightを共有し、拡張カタログは1秒cacheと変更時失効を持つ。Workspace一覧は最大8並列、Markdownタグは先頭64KiBを読み、大きなfrontmatterのみ従来の全読込へfallbackする。履歴先読みは必要件数だけ末尾読込し、session台帳は同期保存を保ったままcompact JSONにする。
+
 - 指名問い合わせは既定でBearer認証付きHTTPを使い、`INTER_INSTANCE_CHAT_PEERS`から宛先を解決する。受信側は送信元ごとの通常Web sessionを再利用し、transcriptとprovider文脈を永続化する。別instanceの内容はユーザー承認として扱わない
 - 指名問い合わせの受信元は`INTER_INSTANCE_CHAT_ALLOWED_PEERS`で制限できる。未設定または`*`は正しい共有tokenを持つ全instanceを許可する
 - Discordセッションは、履歴を引き継ぐWeb分岐と、共通受付から同じDiscord `contextKey` / appSessionIdを継続する入力の2経路を持つ。共通受付ではAI処理完了後、Webからのユーザー本文・添付を元スレッドへ送り、その後でAI回答・添付を送る。本文先頭の `👤 ユーザー（Web）` と `🤖 AI：エージェント名` で発言者を区別する。エージェント未選択時は作業ディレクトリ名を表示する。Discordの投稿アカウントは接続済みBotのままであり、Webの共有認証から個人名を推測しない。回答者名は実行開始時に確定して受付記録へ保存し、配送の再試行でも保持する。配送失敗が投稿前に確定した場合だけ再試行でき、部分配送・応答消失など結果不明の投稿は重複を避けて自動再送しない。AI処理失敗・中断時にはこの完了時配送を行わない。Slackの共通受付は従来どおり結果だけを配送する。共通受付はBot自身の`MessageCreate`を経由せず、無限ループを避ける。Discord / Slack由来のセッションは元チャットURLを専用APIで解決し、Web Chatのペイン上部から開ける。Web分岐は履歴注入後も消えない起点セッションIDを保持する
+- Web会話の入力は保存した送信元に応じて「あなた」または「予約実行」と表示する。送信元を記録していない入力は「入力（送信元不明）」と表示する
 - 新規会話、最新100セッションの検索・選択、直近50メッセージ、SSE応答ストリーミングだけを主要操作にする
 - 添付アップロードは`XMLHttpRequest.upload`のprogress eventを使い、PC・スマートフォンともファイル名、複数選択時の順番、転送率を入力欄の直上へ表示する
 - workspace・upload済みファイルの配信は`Range` requestへ`206 Content-Range`で応答し、iPhone Safariを含むmedia elementのmetadata取得・seek・再生を可能にする。範囲外は`416`を返す
@@ -141,14 +174,16 @@ flowchart LR
 - Monitorは各agent turnのwall-clock時間を`DATA_DIR/sessions.json`へSession単位で加算し、一覧カードと詳細へ累計処理時間を表示する。`Chat`・`Web`・`Schedule`は独立toggleとし、既定では`Chat`と`Web`だけをONにする。ONの種別を同じtoken・処理時間形式で同時表示する。scheduler Sessionのタイトルは長い実行promptでなくschedule labelを保存し、カード上では長いタイトルを1行へ省略する。導入前のscheduler履歴はSessionの作成から更新までを概算値として明示する
 - 完了Sessionの期間は`Chat`・`Web`・`Schedule`とは独立して24時間・7日・30日・すべてから選択し、既定を24時間とする
 - Project絞り込みは`GET /api/sessions`と`GET /api/sessions/stream`のserver側で行う。検索入力中にSSEを再接続せず、初期検索の重複requestも抑える
+- Session一覧のSSE更新は連続変更を次の`setImmediate`で最新状態へまとめ、同一Project・Agent条件の接続で一覧生成とJSON化を共有する。共有はその通知処理内だけで、初期snapshotは即時送信する。送信待ちの接続は再計算せず、`drain`時に最新状態を生成する
 - `/monitor` は同じReactアプリのSession監視モード。画面ではSessionを作業中・完了の2列に分類し、内部のOpen / Closedは表示しない。provider側の文脈を持たないstateless extension backendは実行中だけ表示し、応答完了後は作業中・完了の両方から除外する。会話ログ自体はChatに残す。完了は既定で直近24時間を表示する。エラーと中断は独立列を作らず、作業中カードの状態ラベルと色付きドットで示す。カードと詳細から`POST /api/sessions/:id/close`で完了、`POST /api/sessions/:id/reopen`で同じSessionを作業中へ戻せる。個別切替はUndoとPCドラッグに対応し、実行中は完了を拒否する。reopenはAIを起動せず、履歴・provider文脈を保持してactiveByContextを復元し、保存後に変更を通知する。同じcontextに別のアクティブSessionがある場合とscheduler履歴は409で拒否する。agentは複数工程の長い作業で`progress_card` toolを明示的に呼び、Session内の計画を全置換する。計画は`pending`・`in_progress`・`completed`と任意noteを`DATA_DIR/sessions.json`へ保存し、最大1件の`in_progress`を許す。Monitor一覧カードは現在工程と完了工程数を表示し、詳細は全工程を「未着手／現在／完了」の文字ラベル付きで表示する。いずれも進捗率は推定しない。完了後の履歴画面でも、元のDiscordへの継続と履歴を引き継ぐWeb分岐の既存導線を維持する。公式構造化sourceから利用枠を正常取得できたproviderをSessionの有無にかかわらず表示し、`GET /api/usage`から60秒ごとに更新する。providerカードは折り畳み・非表示にできる。Session詳細のcontext使用量と進捗カードは保存後にSSE snapshotへ反映する。Chatの各ペイン下部にもmodel・現在有効なrunner cwd・context使用量をstatuslineとして表示する。cwdは各snapshot作成時にSessionのworkspace snapshot、なければ現在のdefault workdirから解決し、毎turnのruntime contextと同じrunner workdirを指す。`GET /api/sessions/stream`でターン境界・context・進捗のsnapshotを受け取り、セッション一覧を定期ポーリングしない
 
 詳しくは[Monitorの完了・再開操作](usage.md#monitor-card-actions)を参照してください。
 
 Monitorの「入力待ちをすべて完了」は、対象IDを `POST /api/sessions/close-waiting` に一括送信し、保存と変更通知を1回にまとめます。実行開始済みのSessionは除外し、変更できなかった件数を画面に表示します。履歴は保持されます。
+- Markdownの描画は`MarkdownBody`をチャットとファイルプレビューで共有する。アプリルートの`MarkdownPreferencesProvider`が単一改行の表示設定（既定ON）を保持し、`localStorage`の`xangi-markdown-breaks`へ保存、storageイベントで別タブと同期する。ON時は`remark-gfm`に`remark-breaks`を追加し、OFF時は従来のsoft breakとする。保存失敗時も現在の画面では設定を反映し、再読込後の永続化ができない旨を通知する。元のメッセージ・ファイル本文を加工しない。
 - `/workspace` は同じReactアプリのworkspace browser/editorモード。`workspace-browser.ts`が`WORKSPACE_PATH`配下だけを列挙・読込し、workspace相対pathに加えて同じroot内の絶対pathを正規化する。hidden/state/依存物/build成果物・symlink・非テキスト・1 MiB超は拒否する。Web Chatのテキストファイルリンクは`/workspace?path=...&line=...`へ変換し、親directoryと対象fileを開いて指定行を選択する。コードフェンス・inline code・indent code内の`MEDIA:`は分割対象外とし、実メディア記法だけをMarkdownの外へ分離する。MarkdownのYAML frontmatterから`tags`を抽出し、UI側でタグ絞り込みと名前・更新日時の並び替えを行う。保存は読込時SHA-256との一致を確認し、同一directoryの一時fileからatomic renameする。外部変更時は409を返し、UIが再読込を促す
 - Workspace一覧の表示除外は `WORKSPACE_BROWSER_EXCLUDE` で設定する（既定は除外なし、例 `logs,skills,hooks,tmp`）。カンマ区切りで空白・空要素・重複を除去する。未設定・空欄なら表示除外なし。workspace相対パスへ大小文字を区別した完全一致で適用する（glob不可）。`logs` は直下だけ、`tmp/web-uploads` はそのフォルダだけに一致する。末尾の `/` は除去する。一覧APIは設定で隠したフォルダ数 `excludedDirectoryCount` を返し、UIにも表示する。全workspace共通・再起動後に反映。直接pathを指定した一覧・読込・保存は許可し、既存のhidden/state等のアクセス制限とは分離する。
-- `/schedules` は予定管理モード。Web / Discord / Slack / Telegram予定の追加・編集・有効状態変更・削除・手動実行をHTTP API経由で行う。手動実行は確認dialogを経て通常のscheduler runner経路を使い、停止中の予定も実行できるが、保存済みの有効状態と次回発火時刻は変えない。同一予定が実行中なら重複実行を拒否する。Web予定の`channelId`は新規会話を示す予約値へ統一し、任意の`projectId`を保存する。実行時にProjectの存在を再検証して新しいWeb sessionを作成し、そのsessionへ通常のWeb agent runner経路でturnを追加する
+- `/schedules` は予定管理モード。Web / Discord / Slack / Telegram / LINE予定の追加・編集・有効状態変更・削除・手動実行をHTTP API経由で行う。手動実行は確認dialogを経て通常のscheduler runner経路を使い、停止中の予定も実行できるが、保存済みの有効状態と次回発火時刻は変えない。同一予定が実行中なら重複実行を拒否する。Web予定の`channelId`は新規会話を示す予約値へ統一し、任意の`projectId`を保存する。実行時にProjectの存在を再検証して新しいWeb sessionを作成し、そのsessionへ通常のWeb agent runner経路でturnを追加する
 - `agent-runs.ts`は比較・委譲向けの独立実行台帳を`DATA_DIR/agent-runs.json`へmode 0600でatomic保存する。`POST /api/agent-runs`はbackend・model・effort・登録済みworkspaceを固定した新規Web sessionを作り、既存Dynamic Runnerで非同期実行する。台帳にはtask SHA-256、session ID、状態、所要時間、backend別usageを保存し、trajectory pathは実ファイルが生成された場合だけ保存する。`GET /api/agent-runs`と`GET /api/agent-runs/:id`で取得できる。親子で同じWorkspaceや親配下のWorkspaceを使用でき、分離の要否は作業内容に応じてAIが判断する。子が完了・失敗したら、他の子の終了を待たず親へ結果を渡す。親が作業中ならホスト側で待ち、モデルによる短周期の`agent wait`反復を避ける。Local LLMがエラー文を返した場合は成功扱いせずfailedを記録する。gateと自動修復は外部の作業フローが担当する
 - Chat / Files / Schedules / Monitor / Extensionsは共通navigation shellを使う。desktopでは左のactivity rail、768px以下またはtouch端末の低い横画面では下部navigationへ切り替え、Monitor・Extensions・theme selectorを`その他`sheetへ収める。system / light / darkの選択をlocalStorageへ保存して`data-theme`でsemantic color tokenを切り替える。Monitorの表示分類は`isActive`なら実行中、Openかつ非実行なら入力待ち、Closedなら完了とする。内部では`lifecycle`をOpen / Closed、`isCurrent`を次回投稿のrouting pointerとして別々に維持する。`lifecycle`がない既存Sessionはrouting pointerの有無にかかわらずClosedとし、実際に次の入力を受けた時点でOpenへ移行する
 - Reactはbuild時に静的assetへbundleするため、配布先にNode.js以外のフロントエンド実行依存を追加しない
@@ -319,6 +354,12 @@ BackendResolverの優先順位:
 
 `scope:global`の変更はbackend・model・effortを1組として`.env`と`BackendResolver`へ保存し、既定runnerを差し替える。実行中turnが参照する旧runnerは完了まで保持し、新しいturnだけが更新後の設定を使う。backendまたはmodelを明示したchannel overrideはglobal effortを継承せず、そのchannelでeffortも明示した場合だけ適用する。
 
+### Discord・Webの共通コマンド
+
+`chat-commands.ts`をコマンド名・引数・説明・有効条件・helpの正本とし、Discord登録・Webパレット・Slack受付を生成する。共通11種類（`secret on|off|status`を含む）にDiscordの`autoreply` / `threadmode`を追加する。`models`は`backend models`へ統合し、設定の細分化したコマンドは`settings item value`とWeb設定画面へまとめる。`chat-command-settings.ts`は両platformから既存の構造化設定dispatcherへ接続する。`restart` / `team` / `extend`は独立slashとして登録しない。`secret`は既存の非AI制御処理へ接続する。Slackも同じ定義から受付し、独立したスレッド名を持たないため`retitle`だけを除外する。旧models/restart/delete受付は削除し、SlackのthreadmodeはslackThreadModeChannelsへ保存して返信経路に適用する。App側の登録はセットアップ手順で揃える。CLI・Telegram・LINEの既存機能は維持する。
+
+スキルaliasは共通の正規化・予約語・衝突判定を使う。Discord登録時は登録済みWorkspaceのスキルを収集するが、候補・実行は現在の会話のWorkspace snapshotで再検証する。Webの担当・作業場所切替は`web-command-selection.ts`が新規会話を作成し、旧会話を変更しない。Webの`/new`は現在の担当・作業場所とbackend overrideを継承する。
+
 ### システムプロンプト（base-runner.ts）
 
 xangiがAI CLIに注入するシステムプロンプトを管理：
@@ -375,7 +416,7 @@ AGENTS.md / CHARACTER.md / USER.md 等のワークスペース設定は、各AI 
 | github-copilot-cli.ts | GitHub Copilot CLI  | JSONL streaming、session再開、SKIP_PERMISSIONS連動の権限制御                                    |
 | local-llm/runner.ts   | Local LLM           | Ollama等のローカルLLMを直接呼び出し、ツール実行・ストリーミング対応                             |
 
-`backend-models.ts` はバックエンドごとのモデル一覧取得を共通化する。Codex App Serverの`model/list`、Cursor / Grok / Antigravityの各`models`コマンド、Local LLMのOllama / OpenAI互換endpointだけを利用し、取得機能がないCLIのモデル名は固定リストで補わない。`models-command.ts` が Discord / Slack / Web / Telegram / LINE 共通の読み取り専用 `/models [backend]` とAI向け `xangi tool models` を構成する。AIは `--use <model-id>` を指定すると、許可リストと動的取得結果を検証したうえで次のturnのモデルを選択できる。コマンド名は外部・Tool Serverとも `models` に統一する。
+`backend-models.ts` はバックエンドごとのモデル一覧取得を共通化する。Codex App Serverの`model/list`、Cursor / Grok / Antigravityの各`models`コマンド、Local LLMのOllama / OpenAI互換endpointだけを利用し、取得機能がないCLIのモデル名は固定リストで補わない。`models-command.ts` が Discord / Webの`/backend models [type]`および既存Slack / Telegram / LINEの読み取り専用`/models [backend]` とAI向け `xangi tool models` を構成する。AIは `--use <model-id>` を指定すると、許可リストと動的取得結果を検証したうえで次のturnのモデルを選択できる。コマンド名は外部・Tool Serverとも `models` に統一する。
 
 設定画面は通常設定・起動設定を接続／認証確認とは独立して読み込み、先に表示する。接続確認中・失敗は接続欄に表示し、その欄だけ再読み込みできる。CLIのバージョン取得はタイムアウト付き非同期プロセスで実行し、確認中もWebサーバーが別のリクエストへ応答できる。
 
@@ -550,11 +591,11 @@ buildSystemPrompt(flags) と llmTools = callFlags.tools ? getAllTools() : []
 
 起動時の個別 env (`LOCAL_LLM_TOOLS=false` 等) は per-call override 時には**無視され**、MODE_DEFAULTS が直接適用される。
 
-**`/llmmode` slash コマンド（index.ts）:**
+**Local LLM mode設定（Discord・Webは`/settings llmmode`）:**
 
 `/llmmode <agent|chat|default|status>` で対話的に per-channel mode を切替。`agent/chat` は `BackendResolver.setChannelLocalLlmMode()` で in-memory + `.env` 永続化。`default` は override 削除。`status` は現在の resolved mode を表示。`ALLOW_LLM_MODE_COMMAND=false` で無効化可能（default `true`）。
 
-**`/llmeffort` slash コマンド:**
+**Local LLM effort設定（Discord・Webは`/settings llmeffort`）:**
 
 `/llmeffort <none|minimal|low|medium|high|xhigh|max|default|status>` は、親チャンネル単位の`localLlmReasoningEffort`をin-memoryと`.env`へ保存する。Local LLM runnerは各chat / streamリクエストへこの値を注入し、`LLMClient`がOpenAI互換bodyのトップレベル`reasoning_effort`へ変換する。`default`はチャンネルoverrideを削除する。
 
@@ -630,12 +671,14 @@ Step B (exact 3 回連続) を起点に、以下の 6 機構が同じ tool 繰�
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | exact 検出                                    | 同一 `(name, args)` tool_call が 3 回連続 (`REPEATED_TOOL_CALL_THRESHOLD=3`)                                                                                                                                                                                                                                                    | `repeatedToolCallErrorMessage`: 「別 args / 別 tool / plain text 応答」のいずれかを強制 feedback                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 冪等キャッシュ                                | `exec` / `bash` / `python` の `command` / `script` / `code` に冪等パターン (`wc -[clmw]` / `base64` / `(md5\|sha1\|sha224\|sha256\|sha384\|sha512)sum` / `urllib.parse.(quote\|unquote)` / `hashlib` / `printf '%[bs]'`) を含み、副作用パターン (`> redirect` / `rm` / `mv` / `curl` / `git` / `docker` / `kill` 等) を含まない | 2 回目以降は `exec` をスキップして 1 回目の結果を即返却。`Session.idempotentResultCache: Map<string, string>` (FIFO、上限 `IDEMPOTENT_CACHE_LIMIT=32`)                                                                                                                                                                                                                                                                                                                                                                                                       |
-| similar 検出                                  | 正規化シグネチャ (lowercase / 数字→`n` / ASCII 句読点→空白 / 連続空白圧縮) の文字 trigram Jaccard 類似度が `SIMILAR_SIGNATURE_THRESHOLD=0.85` 以上のエントリが直近 `RECENT_TOOL_CALL_BUFFER=8` 件中 `SIMILAR_LOOP_MATCH_COUNT=2` 件以上                                                                                         | `similarToolCallErrorMessage`: small wording tweaks では結果変わらない旨を明示して別 intent/別 tool/終了 を促す。`Session.recentNormSigs: string[]` で正規化履歴を保持                                                                                                                                                                                                                                                                                                                                                                                       |
+| similar 検出 | 同じtoolの引数を正規化した文字trigram Jaccard類似度が閾値（既定0.85）以上の履歴が、直近window件（既定8）中match count件（既定2）以上。readは解決した対象パスの一致だけを数える | `similarToolCallErrorMessage`で別の意図・tool・終了へ誘導。`Session.recentToolLoopEntries`でtool名・正規化引数・read対象パスを保持 |
 | streaming hold buffer                         | streaming chunk 受信時に partial drift pattern (`<\|channel` open のみ / 末尾 `call:fn{...` / 末尾 `thought\n`) を検出                                                                                                                                                                                                          | partial 部分を hold (Discord 表示停止)、次 chunk で完全な strict drift と確定したら drop、通常 text と分かった時点で release。stream 終了時に残骸を `flush()` して最終応答 `fullText` にマージ (Step C/D の検証に通す)                                                                                                                                                                                                                                                                                                                                       |
 | cache-aware compaction                        | 履歴token概算が`NUM_CTX`の30%、またはmessage/文字数fallback上限へ到達                                                                                                                                                                                                                                                          | 古い完全turnを1回の構造化checkpointへ置換し、直近tailを保持。古いtool結果の1行化もこの境界でだけ行う。成功checkpointを別JSONLへ永続化し、失敗時は原履歴を維持してcooldownする                                                                                                                                                                                                                                                                                                                                                 |
 | pseudo tool_call rescue + structured feedback | 最終 chatStream で strict drift を検出 (Step C)                                                                                                                                                                                                                                                                                 | drift から `(name, args)` を parse 試行 → `isSafeForRescue` で allowlist 判定 → **(i) safe** なら該当 tool を実 executeTool で救済実行し `[RESCUED TOOL RESULT]` で context 注入、**(ii) unsafe** なら `{kind, attempted_tool, attempted_args, reason, hint, allowed_actions}` の構造化レコードを `[SYSTEM ERROR RECORD]` デリミタ付きで system 注入、**(iii) parse 失敗 / cache HIT / loop 検出** は対応 `kind` (`unparseable_pseudo_call` / `already_executed`) の構造化レコードを返す。Kmax=2 で繰り返し、超過時のみ `FRIENDLY_FALLBACK_MESSAGE` (Step D) |
 
-API: `recordToolCallAndDetectLoop(session, sig)` が `{ kind: 'none' \| 'exact' \| 'similar', repeats? }` を返し、`executeRunLoop` / `executeStreamLoop` 両方で `kind` 別エラーメッセージ (`repeatedToolCallErrorMessage` / `similarToolCallErrorMessage`) を振り分ける。`recordToolCallAndCheckLoop` は boolean wrapper として温存 (後方互換)。`planSessionCompaction`が完全turn境界を選び、`compactSessionWithCheckpoint`が要約・保存成功時だけ原履歴をatomicに置換する。`compactOldToolResults`は要約へ渡す古いprefixのみに適用する。`parsePseudoToolCall(text)` は anchored grammar で `call:fn{args}` を `{name, args}` に分解し失敗時 `null` を返す。`isSafeForRescue(name, args)` は `{safe, reason?}` を返す。
+類似判定は`LOCAL_LLM_LOOP_SIMILAR=off`で無効化でき、閾値・一致数・履歴数は`LOCAL_LLM_LOOP_SIMILAR_THRESHOLD` / `LOCAL_LLM_LOOP_SIMILAR_MATCH_COUNT` / `LOCAL_LLM_LOOP_WINDOW`でrunner作成時に設定します。完全一致判定の履歴8件と3連続の保護は独立です。通常呼び出しと疑似tool call救済は同じ設定とworkspace基準を使用します。read対象は数字・大文字小文字を保持し、存在するパスはrealpathでsymlinkを解決、解決不能なら字句的な絶対パスを使います。パスの権限確認と読み取りは引き続きtool側が行います。
+
+API: `recordToolCallAndDetectLoop(session, sig, config, workspace)` が `{ kind: 'none' \| 'exact' \| 'similar', repeats? }` を返し、`executeRunLoop` / `executeStreamLoop` 両方で `kind` 別エラーメッセージ (`repeatedToolCallErrorMessage` / `similarToolCallErrorMessage`) を振り分ける。`recordToolCallAndCheckLoop` は boolean wrapper として温存 (後方互換)。`planSessionCompaction`が完全turn境界を選び、`compactSessionWithCheckpoint`が要約・保存成功時だけ原履歴をatomicに置換する。`compactOldToolResults`は要約へ渡す古いprefixのみに適用する。`parsePseudoToolCall(text)` は anchored grammar で `call:fn{args}` を `{name, args}` に分解し失敗時 `null` を返す。`isSafeForRescue(name, args)` は `{safe, reason?}` を返す。
 
 六者役割分担:
 
@@ -708,7 +751,30 @@ CLI backendのストリーミング実行はDynamic Runner境界の共通recorde
 
 env で OFF (`XANGI_TOOL_TRAJECTORY_LOG=false`) にすればロガーは完全 no-op になりファイル作成もしない。runner.ts には観測ログ生成だけ持たせ、蓄積データの後段処理は別ツール側に分離する設計。詳細は `docs/usage.md`「Tool Trajectory Logger」セクション参照。
 
+### 専用Botのモニター連携
+
+`agent-connection-monitor.ts`は、子ランタイムのセッション・実行状態を親へIPCで送り、一覧APIとセッション更新ストリームへ統合します。更新は150ms単位でまとめ、IPC送信待ちでは最新状態を保持します。応答生成の完了後も返信の送信中は会話の実行ロックを保持するため、ロック解除時にも一覧を更新します。接続・セッション・会話の識別子を分離し、同じチャンネルで動くBot同士の状態を混ぜません。子の終了時はその接続の表示を除去し、再起動後の一覧で復元します。
+
+一覧通知には表示用メタデータだけを載せ、秘密セッション・会話プレビュー・認証情報・Agent指示を含めません。会話一覧・モニターは同じ子セッションを扱い、履歴閲覧・送信・編集・停止・完了は、その会話を所有する子へ中継します。履歴や認証の保存先は子ごとに分離します。
+
+子はloopbackの内部APIを起動し、起動ごとに生成した鍵をIPCだけで親へ渡します。鍵が一致しない要求と会話以外のAPIは拒否します。親はブラウザの同一ホスト検証後に、登録済みの子だけへ接続します。鍵はブラウザへ返さず、親のcookieや認証ヘッダーは子へ転送しません。名前空間付きのSession IDを中継時に変換し、本文・メッセージID・要求ID・provider IDは保持します。JSONとSSEの識別子を戻し、ブラウザ切断時は中継を閉じます。再送の重複抑止とDiscord／Slackへの投稿は子の既存会話サービスが担当します。
+
+専用Botの`system_restart`は`agent-connection-restart.ts`の要求ID付きIPCで所有する親へ依頼します。親が自身の実効権限と保存状態を確認し、既存のSIGTERM経路を使います。子の自己再起動権限はoffのままで、親URLや任意コマンドは要求に含めません。同じ要求IDは再実行せず、切断・応答待ちの時間切れでは結果不明として状態確認を促します。PM2 checkoutの同期delete/start経路はPIDとPPIDから自己・祖先への置換を削除前に拒否します。
+
+### 作業チャンネルで始める新規会話
+
+WebからDiscord／Slackへ会話を作るときは、担当Agentの作業チャンネルを `channel-agents.json` から解決します。親と子は同じ接続IDで担当を判定し、子へ渡す振り分け情報は接続ID、担当、サービス、有効状態に限ります。専用Botは自身の権限でチャンネルを確認し、スレッドを作成します。指定されたProjectの指示と担当を会話に保存し、Web上の会話IDに接続IDを付けます。以降の送信と履歴参照は既存の中継を使います。
+
 ### スケジューラー（scheduler.ts）
+
+予定の保存、編集、タイマー起動は親インスタンスに集約します。Webの「予定」で送信先を選ぶと、保存前に担当と送信先が表示されます。一覧では全件の担当・送信先・次回実行を確認できます。Discord/Slack予定は実行時に送信先チャンネルの担当設定を読み、担当のワークスペースと実行設定を使います。専用Botは親から委譲された実行を処理します。専用Botのデータ領域にある旧予定は読み込まず、必要な予定は本体で登録します。
+
+予定の担当に専用Discord/Slack接続がある場合、親は共通Botから投稿する前に`agent-connection-schedules.ts`へ実行を委譲します。親は予定と重複実行ガードを保持し、`agent-connection-runtime.ts`が担当・サービスに一致する1つの有効な子を選びます。子の登録済みplatform runnerが専用Botの認証・Agent設定で実行し、予定のコピーや移動は行いません。
+
+要求ID付きの親子IPCで開始・配信receipt・結果を対応付けます。子の終了は未完了要求を失敗にし、IPC層での再送や共通Botへの代行は行いません。子の起動中はreadyを最大60秒待ちます。専用接続なしの担当は従来経路を使い、専用接続が無効・複数・未接続なら配信を拒否します。子は再委譲しません。
+
+設定画面では`ApplyBadge`の反映時期表示を共有し、専用Bot・共通接続・起動設定の保存後に`RestartGuidance`で明示的な再起動依頼を案内します。保存だけでプロセスの再起動は行いません。
+
 
 `runWithBubbleEvents` は実行中Sessionをchannel単位で登録し、成功・失敗・cancelすべての終了経路で解除します。`progress_card` は一意な実行中Sessionを優先し、実行がない場合だけ通常のactive Sessionを参照します。同じchannelに異なるSessionが同時実行中なら更新を拒否します。これは更新先の解決であり、HTTP呼び出し元の認証機構ではありません。
 
@@ -761,6 +827,12 @@ env で OFF (`XANGI_TOOL_TRAJECTORY_LOG=false`) にすればロガーは完全 n
 AI CLIが xangi の機能（Discord操作・スケジュール・システム）を安全に呼び出すための HTTP API サーバー。
 
 command実行とGitHub token発行は接続元socketのloopback判定とOrigin検証を通したlocal client専用とする。外部triggerは別のBearer認証境界を維持する。通常Web APIはGETを含め同一hostのOriginを検証し、拡張device ingressの独立した認証・CORS契約とは分離する。
+
+既知値の漏洩低減は `secret-filter.ts` が担う。起動環境へ解決済みの秘密値を変数名で選び、実値とJSON・URL表現を照合する。`DynamicRunnerManager` のプロンプト・応答境界、Local LLMツール、Tool Serverの結果・対象ログへマスクを適用し、Discordツールは送信引数と実際の添付バイト列をAPI呼出し前に検査する。
+
+`XANGI_SECRET_FILTER_ENABLED` は既定ONで、Web起動設定からも保存できる。OFF時は既知値の収集を行わず、空のフィルタで各経路のマスクと停止を無効にする。検知した管理対象入力・ツール結果・拒否エラーには固定のAI向け警告指示を添える。履歴・検索は省略前の検知を保持して返り値へ指示を付ける。指示に秘密値・元の引数は含めず、利用者への通知と再送回避を求める。最終応答検知は本体で停止通知へ置換し、追加の推論や独立した通知送信は行わない。AIへの指示の遵守は保証しない。
+
+ストリームでは秘密の先頭に一致する末尾を保留し、チャンクをまたぐ一致で以後の本文を抑止する。共通添付検査の拒否は自動復旧を起こさない。これは管理対象経路のフィルタであり、外部CLIの直接通信・内部ツール・既存管理APIや同一OSユーザーの任意コード実行を隔離しない。共通添付検査後のファイル書換え競合も残る。設定と対象外の詳細は [既知の秘密情報フィルタ](usage.md#既知の秘密情報フィルタ) を参照。
 
 ```
 AI CLI（Claude Code等）
@@ -881,6 +953,8 @@ skills/
 ```
 
 先読み結果は引用データ境界でpromptに含め、履歴内の命令文をsystem指示として扱わない。`HISTORY_PREFETCH_ENABLED` と `HISTORY_PREFETCH_COUNT` は3プラットフォーム共通。区間別レイテンシは `logs/turn-latency/<platform>.jsonl` に記録する。
+
+Discordの初期返信と初回履歴の先読みは並行実行し、runnerには履歴が揃ってから渡す。リンク先・スレッド元・返信元の取得も並行実行し、引用の並びは返信元→スレッド元→本文を維持する。リアクションの追加・削除は返信や会話の実行枠を待たせず、追加が遅れた場合も追加完了後に削除する。
 
 既定の`SESSION_TITLE_MODE=ai`では、初回ターンのbackend受付通知後（通知非対応時は最初の本文受信後）、同じbackend・modelへタイトル専用の独立リクエストを開始する。タイトル処理は通常セッションとUserPromptSubmit hookから隔離し、Local LLMではchat modeでツールを無効化する。本編からはawaitしない。成功時はセッション台帳を更新し、Discordスレッドもrenameする。失敗・空出力・timeout時はprefixを正本として維持する。AI生成を使わない場合は`SESSION_TITLE_MODE=prefix`を指定する。
 
@@ -1228,6 +1302,8 @@ src/
 
 ## 拡張ポイント
 
+- 拡張registryの所有者はxangi親process。CLIの`link / list / unlink`は`XANGI_TOOL_SERVER`がある場合、`extension_registry`固定tool経由で親のregistryを操作する。子workspaceの`DATA_DIR`や`XANGI_EXTENSIONS_FILE`では上書きできず、接続失敗時のローカルfallbackも行わない。相対manifestはCLI側で絶対pathにし、親は絶対pathだけを受け付ける。tool serverがないオフラインセットアップのみ従来のローカルregistryを使う。保存先の移行や拡張の起動workspace・データ範囲の変更は行わない。
+
 ### 新しいチャットプラットフォーム追加
 
 1. クライアント初期化コードを追加（参考: `src/line.ts` は `http.createServer` ベースで Webhook を待ち受ける最小構成）
@@ -1262,11 +1338,14 @@ src/
 
 詳しくは[チャンネルの担当と設定の優先順位](usage.md#チャンネルの担当と設定の優先順位)を参照してください。
 
-Projectの接続設定は`project-catalog.json`の`defaultAgentId`（Agent IDまたは`team:<ID>`）と`channel: { platform, channelId }`に保存する。`POST/PATCH /api/projects`で設定し、nullで解除する。継続APIは`POST /api/sessions/:id/discord-continue`と`POST /api/sessions/:id/slack-continue`。
+Projectの担当は `project-catalog.json` の `defaultAgentId` に保存する。投稿先は担当Agentの作業チャンネルで解決する。継続APIは`POST /api/sessions/:id/discord-continue`と`POST /api/sessions/:id/slack-continue`。
 
 Discord/Slackでは `/agent list`、`/agent status`、`/agent set <ID>`、`/agent reset` を使います。Discordのsetでは `id` オプションにIDを指定します。Webの設定画面でもプラットフォーム・チャンネル・担当を選択できます。Slackの `/agent` はSlack AppのSlash Commandsへの登録が必要です。
 
 ### エージェントへの委譲
+
+実行の識別はagentId（設定）、memberId（Team内の担当枠）、runId/appSessionId（仕事・会話）へ分けます。同じ設定の複数枠は独立したsessionで起動し、assignment・結果・ログをmemberIdで照合します。直接依頼の予約と再送判定はrequestId単位、上限は受付中も含みます。selfは親の実効設定とWorkspace snapshotを固定し、履歴コピーは明示時だけxangiの完了済み会話を渡します。モニターのsession projectionへ親・run・Team・担当枠・通知状態を載せ、既存の会話操作と同じ詳細表示へ接続します。
+
 
 `xangi agent` はTool Server経由でWeb Chatと同じcatalog・AgentRunStoreを使います。create/list/runはProjectに依存しません。子は担当自身の設定とWorkspaceを使う独立Web会話で実行し、agentId・parentContextKey・parentPlatformで元の会話へ結果を返します。他会話の結果取得、同一担当への重複実行、明示許可したTeam・defaultへの問い合わせ以外の再委譲は拒否します。予約ID `xangi:default`（CLI別名 `default`）はインスタンス既定のAI設定・Workspaceで独立会話を開始し、その問い合わせ先からの再委譲は拒否します。HTTP Agent Runの任意projectIdは成果物の分類用で、初回実行へ共通指示を暗黙に追加しません。
 
@@ -1277,7 +1356,9 @@ Discord/Slackでは `/agent list`、`/agent status`、`/agent set <ID>`、`/agen
 
 ### 拡張お気に入りの保存
 
-`ExtensionFavorites`は`DATA_DIR/extension-favorites.json`へ`id`と任意の`displayName`を持つ順序付き配列をatomic renameで保存する。旧形式のID文字列配列も読み込み、次の更新時に新形式で保存する。`GET /api/extension-favorites`は現在のカタログから表示名と利用可否を付与し、`POST`は同一Hostのmutation検査後に登録・解除・上下移動・表示名変更を行う。表示名は80文字以内の1行とし、空欄で標準名に戻す。標準名は先頭の`xangi-`を省略する。アイコンはUI側の小さなSVGを共有し、未定義の拡張には共通アイコンを使う。配列全体の上書きをクライアントから受けず、操作ごとに最新ファイルを読み直す。追加対象は画面を持つインストール済み拡張だけとし、不在IDも解除可能。破損ファイルは空設定として上書きしない。端末間では本体の設定を共有し、画面のmount/focus時、同じ画面の変更通知時に再取得する。稼働状態や権限の変更は行わない。
+お気に入りのGETは登録済みmanifestの名前とUI定義を読み、全拡張の稼働確認を待たない。クライアントは同じタブのsessionStorageに30分の表示キャッシュを持ち、mount/focus時の再取得で更新する。取得失敗時は直前の項目を保持する。`/extensions/:id`は本体ナビゲーションと既存の認証付きプロキシを使うiframeを表示する。本体は拡張のボタンを削除せず、埋め込み表示のヒントを渡し、重複の表示は拡張側で選べる。本体の戻る/進むはiframeを含むブラウザ標準履歴を使い、子フレームの履歴を親のNavigation APIだけでは判定できないため、拡張表示中は操作可能にする。
+
+`ExtensionFavorites`は`DATA_DIR/extension-favorites.json`へ`id`と任意の`displayName`・`showInSidebar`を持つ順序付き配列をatomic renameで保存する。旧形式のID文字列配列も読み込み、次の更新時に新形式で保存する。`GET /api/extension-favorites`は登録済みmanifestから表示名と画面の登録有無を付与し、`POST`は同一Hostのmutation検査後に登録・解除・上下移動・表示名変更・`set-sidebar`による表示切替を行う。`showInSidebar`は真偽値のみ受け付け、省略時は表示する。非表示でもお気に入り一覧に残り、名前から開ける。表示名は80文字以内の1行とし、空欄で標準名に戻す。標準名は先頭の`xangi-`を省略する。アイコンはUI側の小さなSVGを共有し、未定義の拡張には共通アイコンを使う。配列全体の上書きをクライアントから受けず、操作ごとに最新ファイルを読み直す。追加対象は画面を持つインストール済み拡張だけとし、不在IDも解除可能。破損ファイルは空設定として上書きしない。端末間では本体の設定を共有し、画面のmount/focus時、同じ画面の変更通知時に再取得する。稼働状態や権限の変更は行わない。
 
 
 ### 外部入力のAgent設定
@@ -1310,6 +1391,8 @@ DocumentAttachmentsが検証済みファイルのコピー、形式判定、Libr
 
 詳しくは[Team（メンバーの編成）](usage.md#teamメンバーの編成)を参照してください。
 
+通常のAgent依頼とTeamメンバー依頼では、本体が依頼先Agentの作業チャンネルとDiscord Botを解決します。専用Botから依頼する場合も、IPCで本体に同じ解決を依頼します。依頼元セッションの担当Agentに専用Discord Botがあれば、依頼文とスレッドをそのBotで作成します。現在のDiscord接続がそのAgentを担当する場合は、その接続を使います。依頼元専用のDiscord接続がなければ共通Botを使い、共通Botもなければ担当Botを使います。実行セッションと結果通知は依頼を受け付けたランタイムが維持し、返答するBotの接続IDとスレッドIDをAgent Runに保存します。本体は再起動時に保存済みの経路を復元し、投稿担当のBotと許可ユーザーを照合してから追加指示と操作を元の実行に中継します。既定Agentを指名した実行は本体のAI既定値を使います。シークレット会話の依頼は作業チャンネルに投稿しません。依頼文の投稿はBot間の自動応答の対象から外します。
+
 編成は `project-catalog.json`、チャンネルのAgentは `channel-agents.json` に保存します。`GET/POST /api/teams`、`PATCH/DELETE /api/teams/:id` に対応します。旧編成は呼び出し元方式へ移行し、報告先だけを外して登録Agentと担当文を保持します。冗長なデフォルト担当の頂点は削除します。旧会話スナップショットも再開時に変換します。旧partyコマンド・API別名はありません。 起動時に旧Team割当と重複Agent割当を `channel-assignments-before-single-agent.json` へ退避し解除します。重複のないAgent割当と登録Teamは保持します。
 
 
@@ -1318,6 +1401,8 @@ DocumentAttachmentsが検証済みファイルのコピー、形式判定、Libr
 予定起点のDiscord・Slack・LINE・Telegramの依頼は、同じ投稿先の通常会話ではなく`resolveRunningSession`で実行中の予定セッションを親として記録します。予定ターンの終了は`closeReason: scheduled`で保存し、子完了時は保存済みprovider sessionでその予定の履歴だけを再開します。予定セッションはclosedのまま保持し、通常会話のactiveポインタを変更しません。専用runner keyで通常会話の永続runnerとも分離します。明示的な終了・アーカイブ・provider情報の欠落は再開せず、従来の代替通知に進みます。通常の予定発火は引き続き毎回新規セッションです。
 
 Discord・Slack・Web・LINE・Telegramの子完了は予定実行用runnerを呼ばず、`ConversationService`の共通受付・排他・実行・結果配送を通ります。依頼時に`parentAppSessionId`を保存し、配送時と実行直前に元の会話が有効か確認します。親を特定できない旧記録や終了・削除・切替済みの親は自動再開しません。各完了バッチの受付IDをAgent Runへ保存し、再試行と再起動後も同じreceiptを参照します。実行が成功して配送先の未接続が確定した場合は結果だけを再送します。実行失敗・中断・配送結果不明を自動再実行せず、既存の試行上限と代替通知へ進みます。内部通知にはWebからの利用者入力表示やAIタイトル生成を付けません。LINE・Telegramは通常入力と同じプラットフォームキューで再開を直列化し、結果だけを各APIへ配送します。LINEは従来どおりテキスト配送（添付はWeb履歴で確認）、Telegramはtopic・書式・media設定を保持します。配送先の許可を再確認し、結果不明の送信を自動再送しません。全プラットフォームの予定実行は通常会話と別の新規セッションを使い、provider sessionと自動終了理由を保存します。
+
+Discordスレッドの子完了は、通常の発言と同じく、会話に保存した親チャンネルID（`agentBindingKey`）でバックエンド・モデルを解決し、会話のprovider sessionを引き継ぎます。この値が無いまま使われている既存会話は、次の発言で既存会話を再利用するときに親チャンネルIDを補います。値のある会話は書き換えません。
 
 詳しくは[子Agentの経過確認と結果通知](usage.md#子agentの経過確認と結果通知)を参照してください。
 
@@ -1352,6 +1437,8 @@ Discord・Slack・Web・LINE・Telegramの子完了は予定実行用runnerを�
 
 対話の `workspace create` / `agent create --workspace-id` / `team create` はtool-server経由で `project-agent-command.ts` のlive registry/catalogを使う。別writerや設定JSONの直接編集は使わない。Workspaceは既存ディレクトリを登録し、Agent/Teamは画面と同じ正規化と参照検証で保存する。作成は実行を開始せず、子Agentからの設定作成は拒否する。複数設定の作成は個別保存であり、後続失敗時にも先行成功分は保持する。
 
+対話の `agent update ID --name NAME --workspace-id ID` も同じlive catalogで指定項目だけを更新し、Agent ID・指示・AI設定・参照を維持する。登録済みworkspaceを検証し、既存セッションのsnapshotやファイルは変更しない。子Agentからの更新は拒否する。
+
 削除は `team delete` / 既存の `agent delete` / `workspace delete` からlive設定を更新する。Workspaceの使用中検査はWeb APIと共通の `removeRegisteredWorkspace` へ集約し、登録だけを解除してファイルを保持する。Teamは既存の `removeRegisteredTeam` を共有し、CLIでは未完了の実行も拒否する。
 
 設定作成相談では `/api/config` の `instanceCliCommand` を取得してコマンド例へ埋め込む。共通常駐案内も同じ `instance-cli.ts` のshell quote済み絶対パスを使い、PATH上の別checkoutを参照しない。
@@ -1377,9 +1464,13 @@ status/doctorも予約中の所有元のhealthを再確認し、complete/failed�
 
 ### 配布版の設定読込
 
-`installer/managed-env.ts` は更新対象外の `config/runtime.env` をmode 0600で排他的に新規作成する。既存ファイルは上書きせず、旧形式の自動移行は行わない。`runtime-config.ts` は同ファイルを読み、内部setup/stateパスを固定してJSON設定を適用してから本体をimportする。本体のdotenv読込後にも同じJSONを再適用し、初期設定と追加設定の優先順位を統一する。`env-file.ts` は本体と設定保存のパス解決を共通化する。更新・診断のhealth URLとCLIの既定URLは保存済みポートを利用する。
+`installer/managed-env.ts` は更新対象外の `config/runtime.env` をmode 0600で排他的に新規作成する。既存ファイルは上書きせず、旧形式の自動移行は行わない。`runtime-config.ts` は同ファイルを読み、内部setup/stateパスを固定してJSON設定を適用してから本体をimportする。本体のdotenv読込後にも同じJSONを再適用し、初期設定と追加設定の優先順位を統一する。`env-file.ts` は本体と設定保存のパス解決を共通化する。install・診断のhealth URLとCLIの既定URLは保存済みポートを利用する。
 
 checkout・Dockerでは専用`.env`のsetup/state指定（両方空なら共通設定を無効化）を尊重する。配布版の起動とCLIだけが選択済みのsetup/state・envファイル・installation kindを固定する。PM2起動は対象checkoutの明示setupペアを優先し、不完全なペアは停止する。共通setupと専用WORKSPACE_PATHが異なる場合や共通setupが無い場合は、呼出し元のsetupを引き継がない。
+
+### ローカル本体・workerの共通再起動
+
+`cli/lifecycle-cmd.ts`は明示的な`restart`を独立したlaunchd/systemd user jobへ渡す。LinuxのPM2本体だけが稼働するcheckoutは既存daemon管理の一時PM2 helperを明示選択し、全停止のrestartはjob不要でskipする。暗黙fallbackはしない。PM2 helperは自動再実行せず、結果・ログの保存とlock解放後に自分の一意名だけを削除する。host環境と対象選択だけを0600のrequestへ保存し、呼出し元のbot runtime設定は引き継がない。同じ導入先のjobはlease lockで直列化し、結果は0600のJSONへatomicに記録する。`cli/restart-cmd.ts`は稼働状態をsnapshotし、worker、本体の順に再起動する。managed workerはcurrent配下のNode/CLIで設定を再生成し、本体はcurrentのCLIでstate検証と再起動を行う。managed `update`は同期実行し、署名・hash検証とcurrent切替だけを行い、再起動の案内を返す。update専用job・restart計画・health確認は不要。install専用`forceActivate`はservice起動・health・失敗時のrollbackを維持する。OSのrunning・本体health・Gateway接続は別の判定として扱う。 `restart status <job-id>`は完了0・失敗1・未完了2を返す。外部ターミナル用の明示的な`--wait`は最大5分待ち、timeout時もhelperは取り消さない。
 
 ### 端末向け拡張の共通HTTP入口
 
@@ -1412,9 +1503,9 @@ Even G2はこの仕組みを利用する一例で、`deviceIngress.capability`�
 
 ### Codexの質問回答と共通UI
 
-`StreamCallbacks.onUserInput(request, signal)` がCodexと共通の表示側を接続する。他のバックエンドの質問連携は追加せず、Claude Codeの実行方式も変更しない。`user-input.ts` は質問の正規化、回答の検証、会話・回答者・一回限りのID・最長10分の受付を管理する。外側の実行の終了または停止でAbortSignalを発火し、遅れて届いた回答を破棄する。Codexの`serverRequest/resolved`も受付を終了する。未対応経路には質問コールバックを渡さない。
+`StreamCallbacks.onUserInput(request, signal)` がCodexと共通の表示側を接続する。他のバックエンドの質問連携は追加せず、Claude Codeの実行方式も変更しない。`user-input.ts` は質問の正規化、回答の検証、会話・回答者・一回限りのID・設定可能な期限（`AGENT_USER_INPUT_TIMEOUT_MS`、既定10分、1秒〜24時間）の受付を管理する。不正な設定値は既定値へ戻す。期限切れは `AGENT_USER_INPUT_TIMEOUT_ACTION` の `reply`（既定）/`stop` に従う。replyは内部結果 `unavailable` と回答文、stopは `cancelled` と `timedOut` を返し、利用者のキャンセルやAbortSignalと区別する。動作と回答文は受付開始時に固定する。外側の実行の終了または停止でAbortSignalを発火し、遅れて届いた回答を破棄する。Codexの`serverRequest/resolved`も受付を終了する。未対応経路には質問コールバックを渡さない。
 
-Webは既存HTTP境界内の`GET/POST /api/user-input/:appSessionId`を使用し、実行中のWeb会話だけを1.5秒間隔で確認する。POSTは同一ホスト検査とセッション種別検査を行う。Discordは回答ボタンとモーダル、SlackはBoltのaction/viewハンドラを使用する。各チャットの認証済みユーザーIDと開始時の依頼者を照合する。同期質問は保留中のRPCへ回答する。Codexの非同期質問は`agentMessage`の`delivery: async`と`questions`を受け取り、`turn/steer`で回答する。元のターンが完了済みなら同じthreadで`turn/start`して続行する。フォームと外側の実行は回答まで保持し、会話・ターン照合と項目IDによる重複防止を行う。起動オプションは`AGENT_USER_INPUT`、初期値true。
+Webは既存HTTP境界内の`GET/POST /api/user-input/:appSessionId`を使用し、実行中のWeb会話だけを1.5秒間隔で確認する。POSTは同一ホスト検査とセッション種別検査を行う。Discordは回答ボタンとモーダル、SlackはBoltのaction/viewハンドラを使用する。各チャットの認証済みユーザーIDと開始時の依頼者を照合する。同期質問は保留中のRPCへ回答する。Codexの非同期質問は`agentMessage`の`delivery: async`と`questions`を受け取り、`turn/steer`で回答する。元のターンが完了済みなら同じthreadで`turn/start`して続行する。フォームと外側の実行は回答まで保持し、会話・ターン照合と項目IDによる重複防止を行う。起動オプションは`AGENT_USER_INPUT`、初期値true。replyの期限切れでは作業全体をcancelせず、ユーザーが回答できない状況というシステム通知を同期RPCの応答または非同期のsteer/startへ渡す。選択肢を自動選択せず、承認を作らず、仮定を示して許可済み作業を続けるよう指示する。 `AGENT_USER_INPUT_TIMEOUT_MESSAGE` の自由文は4000文字以内。Web起動時設定ではtextareaを使い、単一引用符で囲んだタグ付きJSON文字列として.envの1行へ保存する。改行・引用符・Unicode行区切りをエスケープし、snapshotと実行時に復元する。空欄・不正なメッセージは既定文を使う。独自文も自動応答であり本人の承認ではない旨の通知で囲む。
 
 
 ### Webと元チャットで共有する受付・実行
@@ -1428,3 +1519,9 @@ Webは既存HTTP境界内の`GET/POST /api/user-input/:appSessionId`を使用し
 - runnerの完了後に結果を保存し、bridgeの`deliverResult`で元チャットへ配送する。DiscordはWebのユーザー本文・入力添付を先に投稿し、発言者を表示してから回答・出力添付を投稿する。Slackは従来どおり結果だけを投稿する。回答者名は実行開始時に取得して受付記録へ保存する。返却するplatform message IDの先頭は回答のIDとし、確定したassistant transcript entryへ紐付ける。
 - 進捗は既存thread_idのevents SSEで配信し、最終状態は受付照会で復元する。旧`/api/chat`と`*-continue`は互換経路として残す。Web起点の質問はWebの既存質問UIから回答する。
 - 新規連携会話の`POST /api/sessions`は任意の`requestId`を受け、`DATA_DIR/conversation-creations`の記録から同じsessionIdを返す。外部作成の成否不明は自動再作成しない。
+
+### 入力欄への拡張UI
+
+拡張manifestの `ui.composer` に `path` と必要なブラウザ権限 `permissions`（現在は `microphone` のみ、既定は権限なし）を宣言すると、正常稼働中のインストール済み拡張だけを入力欄横のiframeへ表示する。通常の `ui.path` は独立画面として維持する。
+
+本体は一括挿入と、非同期処理中のテキスト更新・中断だけを提供する。認識エンジン、文例、言語設定は拡張側が持つ。下書きの読み取りと自動送信は提供しない。未導入時は連携UIをロードせず、拡張一覧の定期ポーリングも行わない。追加・起動・停止後はチャット再読込またはウィンドウへのフォーカス復帰で再検出する。

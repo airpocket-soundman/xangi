@@ -10,6 +10,12 @@
 
 xangi is an AI assistant that connects Claude Code, Codex, OpenCode, Cursor CLI, Grok CLI, Antigravity CLI, GitHub Copilot CLI, or a Local LLM to Discord, Slack, Telegram, Web Chat, and LINE. Discord is recommended, but xangi can also run with only a browser.
 
+[Official xangi website](https://xangi.pages.dev/)
+
+<p>
+  <img src="docs/images/xangi-cover.png" width="640" alt="xangi cover with a blue x mark and a Web Chat illustration">
+</p>
+
 ## Key features
 
 - Use your preferred AI agent from Discord, Web Chat, and other chat surfaces
@@ -46,6 +52,8 @@ xangi handles chat connectivity, conversation continuity, and automated turns. T
 
 The same flow works on macOS, Linux, and WSL2.
 
+AI service terms vary by provider, service, subscription plan, and authentication method (such as a subscription login or an API key). Check the latest terms and official guidance for the AI service you plan to use. See [AI Service Terms](docs/en/usage.md#ai-service-terms) for example reference pages.
+
 1. Prepare one supported AI tool. This example uses Codex.
 
    ```bash
@@ -72,6 +80,8 @@ The guided setup currently communicates in Japanese. It lets you choose the work
 xangi doctor
 ```
 
+`xangi update` never automatically restarts the app or worker; it tells you to run `xangi restart` to apply an update. You can also tell xangi “restart now” in the conversation. Managed updates run synchronously and report when the release is already current. Explicit `xangi restart` hands off to an independent helper; use the printed `xangi restart status <job-id>` command for completion or failure. External terminals can use `xangi restart --wait` for the final exit code. Linux checkouts running only a PM2 app use a separate PM2 helper without requiring systemd.
+
 See the [usage guide](docs/en/usage.md#first-install-without-git) for installation, updates, removal, and configuration paths.
 
 ## Start using xangi
@@ -86,6 +96,8 @@ See the [usage guide](docs/en/usage.md#first-install-without-git) for installati
 - If the service was not started during setup: `xangi service start`
 
 The [usage guide](docs/en/usage.md) covers chat commands, the terminal CLI, scheduling, Docker, Local LLMs, and environment variables.
+
+Use `/help` for the Discord and Web command list. Run skills with `/skill name` or `/<skill-name>`, and list models with `/backend models`. Discord keeps `/autoreply` and `/threadmode`; other detailed settings are consolidated under `/settings`.
 
 ## Platform setup
 
@@ -137,17 +149,17 @@ See [Docker deployment](docs/en/usage.md#docker-deployment) for details.
 
 ## Extensions
 
+Extensions connect specialized operations or services to xangi conversations, UI, and process management. Combine UI, AI, device connections, and data management as needed. A skill alone is enough when existing tools and procedures already meet the goal.
+
 Use Settings in the Web UI for every runtime control and the common non-secret startup settings, each with explicit apply timing. Select per-channel settings by name and inspect both saved and effective values. The page lists login status and version for every supported AI-agent CLI and can run its official self-update after confirmation. Write-only API-key inputs save to the existing local secret store without redisplaying stored values. Add or manage external capabilities from Extensions. See the [usage guide](docs/en/usage.md#web-chat-ui) and [Extension Integration](docs/en/usage.md#extension-integration) for details.
 
-- [xangi-search](https://github.com/karaage0703/xangi-search) - An extension for searching your workspace
-- [xangi-stackchan](https://github.com/karaage0703/xangi-stackchan) - An extension that brings xangi responses, expressions, and head movement to M5Stack devices
-- [xangi-even-g2](https://github.com/karaage0703/xangi-even-g2) - An extension with an Even Hub app and bridge for using xangi from Even Realities G2
-- [xangi-avatar](https://github.com/karaage0703/xangi-avatar) - A browser-based 2D avatar for voice conversations, screen sharing, and OBS
-- [xangi-terminal](https://github.com/karaage0703/xangi-terminal) - A browser terminal with direct shell access and natural-language command suggestions
-- [xangi-dots](https://github.com/karaage0703/xangi-dots) - Bidirectional requests, responses, file transfers, and progress notifications with Dots
-- [xangi-stopwatch](https://github.com/karaage0703/xangi-stopwatch) - Voice conversations through the built-in microphone, screen, and speaker over USB or Tailscale
-- [xangi-tasks](https://github.com/karaage0703/xangi-tasks) - Task and category management, with requests to xangi from tasks
-- [xangi-remote-desktop](https://github.com/karaage0703/xangi-remote-desktop) - View and control the same PC’s VNC desktop from a browser
+### Official extensions
+
+Browse the [official extension directory](https://xangi.pages.dev/en/extensions/) for descriptions and links to the GitHub repositories.
+
+### Community extensions
+
+Browse the [community extension catalog](https://xangi.pages.dev/en/community/). In the Web UI, open Extensions → Community extensions to start setup from the listed commit.
 
 ## Related projects
 
@@ -157,6 +169,8 @@ Use Settings in the Web UI for every runtime control and the common non-secret s
 
 - [Usage guide](docs/en/usage.md) - Commands, configuration, Docker, Local LLMs, multiple instances, and troubleshooting
 - [Design document](docs/en/design.md) - Architecture, components, and data flow
+- [Extension development guide](docs/en/extension-development.md) - Creation command, composable template, design principles, development with AI, integration contracts, and compatibility
+- [Extension UI guide (recommendations)](docs/en/extension-ui.md): surfaces, typography, themes, states, and domain exceptions.
 - [External event stream](docs/en/events.md) - SSE and device input APIs
 - [Inter-instance chat](docs/en/inter-instance-chat.md) - Authenticated directed requests across machines
 

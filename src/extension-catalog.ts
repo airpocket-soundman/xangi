@@ -14,11 +14,13 @@ import {
   type ExtensionManifest,
   type LinkedExtension,
 } from './extensions.js';
+import { readExtensionIcon } from './extension-icon.js';
 import { listRemoteExtensionSources, type RemoteExtensionSource } from './extension-repository.js';
 
 export interface DevelopmentExtensionCatalogEntry {
   id: string;
   displayName: string;
+  iconPath?: string;
   description?: string;
   permissions?: string[];
   version?: string;
@@ -33,7 +35,10 @@ export interface DevelopmentExtensionCatalogEntry {
   updateSupported?: boolean;
   statusKnown: boolean;
   actionsAvailable: boolean;
-  source?: Pick<RemoteExtensionSource, 'repositoryUrl' | 'commitSha' | 'license'>;
+  source?: Pick<
+    RemoteExtensionSource,
+    'repositoryUrl' | 'commitSha' | 'license' | 'communityCatalog'
+  >;
 }
 
 export type DevelopmentExtensionCatalogIssueCode =
@@ -228,6 +233,102 @@ const OFFICIAL_EXTENSION_CATALOG: ReadonlyArray<DevelopmentExtensionCatalogEntry
     statusKnown: true,
     actionsAvailable: true,
     setupRepositoryUrl: 'https://github.com/karaage0703/xangi-remote-desktop',
+  },
+  {
+    id: 'xangi-studio',
+    displayName: 'xangi-studio',
+    description: 'PR・資料・原稿を開き、レビューとxangiへの依頼を行う画面。',
+    permissions: [
+      '指定したPR・リポジトリ・資料の読み取りと保存',
+      'AIレビューと会話ログの読み取り',
+      '保存済み成果物を添えたxangiへの依頼と結果の取得',
+      'ローカル原稿の手編集と保存',
+      '利用者の明示操作によるNotionへの保存',
+    ],
+    capabilities: ['review.changes'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: true,
+    statusKnown: true,
+    actionsAvailable: true,
+    setupRepositoryUrl: 'https://github.com/karaage0703/xangi-studio',
+  },
+  {
+    id: 'xangi-feed',
+    displayName: 'xangi-feed',
+    description:
+      'RSS・Podcast・論文・YouTubeの新着を読み、Good/Badで好みを育て、xangiで議論します。',
+    permissions: [
+      '登録した公開RSS/Atomフィード・対応するWebページをインターネットから取得',
+      'workspaceの.xangi-feedへ記事・評価・メモ・会話IDを保存',
+      'xangi-searchから記事に関連する記録を取得し、記事の抜粋とともに選択済みAIへ渡して日本語の要点・推薦コメントを自動または手動で生成',
+      '本人の操作時だけxangiに会話を作成し、記事の文脈を送信',
+      '本人の保存依頼時に記事の文脈・要約・メモを利用者の選んだAIへ渡し、保存スキルに従うNotion保存用の会話を作成して結果を記録',
+      '本人の記事追加・本文再取得操作時に公開ページ本文とYouTube公開字幕を取得（動画・音源ファイルは自動取得しない）',
+    ],
+    capabilities: ['xangi-feed.manage'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: true,
+    statusKnown: true,
+    actionsAvailable: true,
+    setupRepositoryUrl: 'https://github.com/karaage0703/xangi-feed',
+  },
+  {
+    id: 'xangi-report',
+    displayName: 'xangi-report',
+    description: 'AIとの会話で作ったHTMLレポートを保存・整理し、PCやスマホで閲覧します。',
+    permissions: [
+      'workspaceの専用ストレージへレポートと過去の版を保存',
+      'Notion保存を有効にした場合や利用者が保存を依頼した場合に、設定した保存担当AIへレポートを渡してNotionへ保存',
+    ],
+    capabilities: ['xangi-report.manage'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: true,
+    statusKnown: true,
+    actionsAvailable: true,
+    setupRepositoryUrl: 'https://github.com/karaage0703/xangi-report',
+  },
+  {
+    id: 'xangi-location',
+    displayName: 'Location',
+    description: 'OwnTracksから本人の最新位置を受信し、取得時刻と精度をxangiへ提供します。',
+    permissions: [
+      '認証したOwnTracks端末から緯度・経度・精度・取得時刻を受信',
+      '拡張専用ディレクトリへ最新位置1件を保存',
+      'xangiの認証済みAPI要求へ最新位置と経過時間を返す',
+    ],
+    capabilities: ['location.read'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: false,
+    statusKnown: true,
+    actionsAvailable: true,
+    setupRepositoryUrl: 'https://github.com/karaage0703/xangi-location',
+  },
+  {
+    id: 'xangi-context',
+    displayName: 'xangi-context',
+    description: 'トークン使用量・参考コスト・コンテキスト内訳を可視化します。',
+    permissions: [
+      '接続先xangiのセッション一覧と使用量を読み取り専用APIから取得',
+      '親xangiと個別接続のセッション台帳・使用量記録、および対象Codexセッションの実行記録を読み取り',
+      'workspaceの.xangi-contextに観測値・集計値と料金表を保存',
+      '画面からの依頼時に親xangiの既定エージェントへ公開料金・為替の調査を依頼',
+    ],
+    capabilities: ['xangi-context.read'],
+    installed: false,
+    running: false,
+    healthy: false,
+    uiAvailable: true,
+    statusKnown: true,
+    actionsAvailable: true,
+    setupRepositoryUrl: 'https://github.com/karaage0703/xangi-context',
   },
 ];
 
@@ -424,8 +525,20 @@ async function extensionReadmePath(root: string): Promise<string | undefined> {
   return undefined;
 }
 
-export async function createExtensionSetupRequest(id: string): Promise<ExtensionSetupRequest> {
+export async function createExtensionSetupRequest(
+  id: string,
+  expectedSource?: RemoteExtensionSource
+): Promise<ExtensionSetupRequest> {
   let selected = (await loadDisplayCatalog()).entries.find((entry) => entry.manifest.id === id);
+  if (
+    expectedSource &&
+    (!selected?.source?.communityCatalog ||
+      selected.source.repositoryUrl !== expectedSource.repositoryUrl ||
+      selected.source.commitSha !== expectedSource.commitSha ||
+      selected.manifestPath !== expectedSource.manifestPath)
+  ) {
+    throw new Error('Community extension source changed before setup');
+  }
   if (!selected) {
     const linked = (await listExtensions()).find((entry) => entry.id === id);
     if (!linked) throw new Error(`Unknown development extension: ${id}`);
@@ -454,6 +567,12 @@ export async function createExtensionSetupRequest(id: string): Promise<Extension
         ? [
             `source repository: ${selected.source.repositoryUrl}`,
             `source commit: ${selected.source.commitSha}`,
+            ...(selected.source.communityCatalog
+              ? [
+                  `approved commit: ${selected.source.repositoryUrl}/commit/${selected.source.commitSha}`,
+                  'Use the prepared local extension root throughout setup. Do not clone, pull, or replace the approved source.',
+                ]
+              : []),
             ...(selected.source.license ? [`reported license: ${selected.source.license}`] : []),
           ]
         : []),
@@ -627,9 +746,14 @@ export async function listDevelopmentExtensionCatalog(): Promise<DevelopmentExte
           sourceMatchesLinked = false;
         }
       }
+      const iconPath = await readExtensionIcon(
+        linkedEntry?.manifestPath ?? manifestPath,
+        manifest.icon
+      );
       return {
         id: manifest.id,
         displayName: manifest.displayName,
+        ...(iconPath ? { iconPath } : {}),
         ...(manifest.description ? { description: manifest.description } : {}),
         ...(manifest.permissions ? { permissions: manifest.permissions } : {}),
         version: manifest.version,
@@ -648,6 +772,7 @@ export async function listDevelopmentExtensionCatalog(): Promise<DevelopmentExte
                 repositoryUrl: source.repositoryUrl,
                 commitSha: source.commitSha,
                 ...(source.license ? { license: source.license } : {}),
+                ...(source.communityCatalog ? { communityCatalog: source.communityCatalog } : {}),
               },
             }
           : {}),
@@ -658,12 +783,14 @@ export async function listDevelopmentExtensionCatalog(): Promise<DevelopmentExte
   const loadedById = new Map<string, DevelopmentExtensionCatalogEntry>(
     loaded.map((entry) => [entry.id, entry])
   );
-  for (const { linked: installed, manifest } of linkedById.values()) {
+  for (const { linked: installed, manifest, manifestPath } of linkedById.values()) {
     if (loadedById.has(installed.id)) continue;
     const result = await healthFor(installed);
+    const iconPath = await readExtensionIcon(manifestPath, manifest.icon);
     loadedById.set(installed.id, {
       id: manifest.id,
       displayName: manifest.displayName,
+      ...(iconPath ? { iconPath } : {}),
       ...(manifest.description ? { description: manifest.description } : {}),
       ...(manifest.permissions ? { permissions: manifest.permissions } : {}),
       version: manifest.version,

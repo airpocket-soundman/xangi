@@ -1,3 +1,8 @@
+import {
+  SESSION_SOURCE_FILTERS,
+  sessionSource,
+  type SessionSource,
+} from '../../src/session-source';
 import { ModelHistory, modelExecutionLabel, type ModelExecution } from './modelExecution';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTopbar } from './AppTopbar';
@@ -84,12 +89,14 @@ interface UsageProvider {
 }
 
 export interface MonitorSession {
+  connectionId?: string;
   modelExecution?: ModelExecution;
   modelHistory?: ModelExecution[];
   id: string;
   title?: string;
   platform?: string;
   scope?: 'interactive' | 'scheduler';
+  executionOrigin?: 'manual' | 'automation';
   contextKey?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -97,6 +104,15 @@ export interface MonitorSession {
   isActive?: boolean;
   isCurrent?: boolean;
   lifecycle?: 'open' | 'closed';
+  parentAppSessionId?: string;
+  agentWork?: {
+    runId: string;
+    teamId?: string;
+    teamName?: string;
+    memberId?: string;
+    assignment?: string;
+    delivery?: 'team' | 'failed' | 'delivered' | 'pending';
+  };
   agentRunStatus?: 'queued' | 'running' | 'succeeded' | 'failed';
   sessionMode?: 'stateful' | 'stateless';
   closedAt?: string;
@@ -118,6 +134,99 @@ export interface MonitorSession {
       status: 'pending' | 'in_progress' | 'completed';
     }>;
   };
+}
+
+export interface MonitorWorkGroup {
+  parentId: string;
+  parent?: MonitorSession;
+  children: MonitorSession[];
+}
+/** Group by the actual parent session, retaining orphans and distinct runs of the same agent. */
+export function monitorWorkGroups(sessions: MonitorSession[]): MonitorWorkGroup[] {
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  const groups = new Map<string, MonitorWorkGroup>();
+  for (const child of sessions) {
+    const parentId = child.parentAppSessionId;
+    if (!parentId || parentId === child.id) continue;
+    let group = groups.get(parentId);
+    if (!group) {
+      group = { parentId, parent: byId.get(parentId), children: [] };
+      groups.set(parentId, group);
+    }
+    group.children.push(child);
+  }
+  return [...groups.values()];
+}
+
+export function monitorChildSummary(children: MonitorSession[]): string {
+  const running = children.filter((s) => monitorLane(s) === 'working' && isRunning(s)).length;
+  const completed = children.filter((s) => monitorLane(s) === 'completed').length;
+  const review = children.filter(
+    (s) =>
+      s.lifecycle === 'open' &&
+      !isRunning(s) &&
+      (s.agentRunStatus === 'succeeded' || s.agentRunStatus === 'failed')
+  ).length;
+  const waiting = children.length - running - completed - review;
+  return [
+    `子の作業 ${children.length}件`,
+    running ? `実行・待機 ${running}件` : '',
+    review ? `結果確認待ち ${review}件` : '',
+    completed ? `完了 ${completed}件` : '',
+    waiting ? `入力待ち ${waiting}件` : '',
+  ]
+    .filter(Boolean)
+    .join(' / ');
+}
+
+function MonitorRelations({
+  session,
+  parent,
+  children,
+  onSelect,
+}: {
+  session: MonitorSession;
+  parent?: MonitorSession;
+  children: MonitorSession[];
+  onSelect: (id: string) => void;
+}) {
+  if (!session.parentAppSessionId && !session.agentWork && !children.length) return null;
+  return (
+    <div className="monitor-card-relations" aria-label="親子の作業">
+      {session.agentWork?.teamName && (
+        <span className="monitor-card-team">Team: {session.agentWork.teamName}</span>
+      )}
+      {session.parentAppSessionId && (
+        <div className="monitor-card-parent">
+          <span>子の作業 / 親: </span>
+          {parent ? (
+            <button type="button" onClick={() => onSelect(parent.id)}>
+              {parent.title || parent.id}
+            </button>
+          ) : (
+            <a href={sessionPath(session.parentAppSessionId)}>親の会話を開く（表示範囲外）</a>
+          )}
+        </div>
+      )}
+      {session.agentWork?.delivery === 'failed' && <span role="status">親への結果通知に失敗</span>}
+      {session.agentWork?.delivery === 'delivered' && <span>親へ結果通知済み</span>}
+      {children.length > 0 && (
+        <details className="monitor-card-children">
+          <summary>{monitorChildSummary(children)}</summary>
+          <ul>
+            {children.map((child) => (
+              <li key={child.id}>
+                <button type="button" onClick={() => onSelect(child.id)}>
+                  {child.title || child.id}
+                </button>
+                <span>{stateLabel(child)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
 }
 
 export interface MonitorSessionsResponse {
@@ -149,7 +258,7 @@ interface MonitorActivityEvent {
   ts: number;
 }
 
-type MonitorFilter = 'chat' | 'web' | 'scheduler';
+type MonitorFilter = SessionSource;
 export type MonitorTimeRange = '24h' | '7d' | '30d' | 'all';
 export type MonitorLane = 'working' | 'completed';
 export type UsageDisplayMode = 'used' | 'remaining';
@@ -163,11 +272,7 @@ export function resolveUsageDisplayMode(stored: string | null | undefined): Usag
   return stored === 'remaining' ? 'remaining' : DEFAULT_USAGE_DISPLAY_MODE;
 }
 
-const FILTERS: Array<{ value: MonitorFilter; label: string }> = [
-  { value: 'chat', label: 'Chat' },
-  { value: 'web', label: 'Web' },
-  { value: 'scheduler', label: 'Schedule' },
-];
+const FILTERS = SESSION_SOURCE_FILTERS;
 
 const TIME_RANGES: Array<{ value: MonitorTimeRange; label: string; durationMs?: number }> = [
   { value: '24h', label: '24時間', durationMs: 24 * 60 * 60 * 1000 },
@@ -260,12 +365,15 @@ export function accountUsageStatusLabel(stale?: boolean): string | undefined {
 
 function isRunning(session: MonitorSession): boolean {
   return (
-    session.isActive === true || (session.scope === 'scheduler' && session.lifecycle === 'open')
+    session.isActive === true ||
+    session.agentRunStatus === 'queued' ||
+    session.agentRunStatus === 'running' ||
+    (session.scope === 'scheduler' && session.lifecycle === 'open')
   );
 }
 
 export function isMonitorVisible(session: MonitorSession): boolean {
-  if (session.scope === 'scheduler') return true;
+  if (sessionSource(session) === 'scheduler') return true;
   return isRunning(session) || session.sessionMode !== 'stateless';
 }
 
@@ -307,10 +415,6 @@ export function formatSessionProcessingTime(
   return processingTime?.source === 'session-elapsed' ? `約${duration}` : duration;
 }
 
-function isChatPlatform(session: MonitorSession): boolean {
-  return session.platform === 'discord' || session.platform === 'slack';
-}
-
 export function isWithinMonitorTimeRange(
   session: MonitorSession,
   range: MonitorTimeRange,
@@ -323,9 +427,7 @@ export function isWithinMonitorTimeRange(
 }
 
 export function matchesFilter(session: MonitorSession, filters: readonly MonitorFilter[]): boolean {
-  if (session.scope === 'scheduler') return filters.includes('scheduler');
-  if (session.platform === 'web') return filters.includes('web');
-  return isChatPlatform(session) && filters.includes('chat');
+  return filters.includes(sessionSource(session));
 }
 
 export function monitorLane(session: MonitorSession): MonitorLane {
@@ -349,6 +451,7 @@ function platformName(platform?: string): string {
 
 export function stateLabel(session: MonitorSession): string {
   if (monitorLane(session) === 'completed') return '完了';
+  if (session.agentRunStatus === 'queued') return '実行待ち';
   if (!isRunning(session)) {
     if (session.agentRunStatus === 'succeeded') return '結果確認待ち';
     if (session.agentRunStatus === 'failed') return '失敗・確認待ち';
@@ -372,6 +475,15 @@ export function sessionLine(session: MonitorSession): string {
   const currentStep = session.progressCard?.plan.find((item) => item.status === 'in_progress');
   return (
     session.activity?.summary ||
+    (session.agentRunStatus === 'queued'
+      ? '子の作業の開始を待っています'
+      : session.agentRunStatus === 'running'
+        ? '子の作業を実行中'
+        : session.lifecycle === 'open' && session.agentRunStatus === 'succeeded'
+          ? '結果確認待ち: 確認後に完了にできます'
+          : session.lifecycle === 'open' && session.agentRunStatus === 'failed'
+            ? '失敗した結果の確認待ち'
+            : undefined) ||
     (currentStep ? `現在: ${currentStep.step}` : undefined) ||
     (session.scope === 'scheduler' && isRunning(session) ? 'スケジュールを実行中' : undefined) ||
     (monitorLane(session) === 'completed' ? '完了: 現在の処理なし' : '次の入力を待っています')
@@ -632,6 +744,7 @@ export function Monitor() {
           limit: String(PAGE_SIZE),
           offset: String(offset),
           lifecycle,
+          includeConnections: 'true',
         });
         if (lifecycle === 'closed') {
           const durationMs = monitorTimeRange(timeRange).durationMs;
@@ -791,15 +904,32 @@ export function Monitor() {
   }, [hasRunningSession]);
 
   useEffect(() => {
-    loadSessions().catch(() => setOnline(false));
-
-    const eventSource = new EventSource('/api/sessions/stream');
+    const params = new URLSearchParams({ mode: 'changes' });
+    const durationMs = monitorTimeRange(timeRange).durationMs;
+    if (durationMs !== undefined)
+      params.set('updatedSince', new Date(Date.now() - durationMs).toISOString());
+    const eventSource = new EventSource(`/api/sessions/stream?${params}`);
     eventSource.onopen = () => setOnline(true);
     eventSource.onerror = () => setOnline(false);
     eventSource.addEventListener('sessions', (rawEvent) => {
       try {
-        JSON.parse((rawEvent as MessageEvent<string>).data);
-        void loadSessions().catch(() => setOnline(false));
+        applySnapshot(
+          JSON.parse((rawEvent as MessageEvent<string>).data) as MonitorSessionsResponse
+        );
+      } catch {
+        setOnline(false);
+      }
+    });
+    eventSource.addEventListener('session_changes', (rawEvent) => {
+      try {
+        const { upsert, removed } = JSON.parse((rawEvent as MessageEvent<string>).data) as {
+          upsert: MonitorSession[];
+          removed: string[];
+        };
+        const rows = new Map(sessionsRef.current.map((row) => [row.id, row]));
+        for (const id of removed) rows.delete(id);
+        for (const row of upsert) rows.set(row.id, row);
+        applySnapshot({ sessions: [...rows.values()] });
       } catch {
         setOnline(false);
       }
@@ -819,9 +949,7 @@ export function Monitor() {
         }
         setUpdatedAt(Date.now());
         setOnline(true);
-        if (!matched || event.type !== 'turn.started') {
-          loadSessions().catch(() => setOnline(false));
-        }
+        // Durable membership changes arrive through session_changes.
       } catch {
         setOnline(false);
       }
@@ -832,11 +960,9 @@ export function Monitor() {
           threadId: string;
           activity: MonitorActivity;
         };
-        let matched = false;
         const updatedSessions = sessionsRef.current
           .map((session) => {
             const isMatch = sessionMatchesActivityThread(data.threadId, session);
-            if (isMatch) matched = true;
             return isMatch ? applyActivitySnapshot(session, data.activity) : session;
           })
           .filter(isMonitorVisible);
@@ -844,16 +970,14 @@ export function Monitor() {
         setSessions(updatedSessions);
         setUpdatedAt(Date.now());
         setOnline(true);
-        if (!matched || !data.activity.active) {
-          void loadSessions().catch(() => setOnline(false));
-        }
+        // The stream supplies additions/removals without paginated re-fetches.
       } catch {
         setOnline(false);
       }
     });
 
     return () => eventSource.close();
-  }, [applySnapshot, loadSessions]);
+  }, [applySnapshot, timeRange]);
 
   const filteredSessions = useMemo(
     () => sessions.filter((session) => matchesFilter(session, filters)),
@@ -887,7 +1011,13 @@ export function Monitor() {
     [visibleSessions]
   );
 
-  const selected = sessions.find((session) => session.id === selectedId);
+  const sessionById = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
+  const childrenByParent = useMemo(
+    () =>
+      new Map(monitorWorkGroups(visibleSessions).map((group) => [group.parentId, group.children])),
+    [visibleSessions]
+  );
+  const selected = sessionById.get(selectedId);
   const runningCount = sessionsByLane.working.filter(isRunning).length;
   const workingCount = sessionsByLane.working.length;
   const completedCount = sessionsByLane.completed.length;
@@ -1255,6 +1385,12 @@ export function Monitor() {
                 </section>
               )}
 
+              {selected.agentWork?.assignment && (
+                <section className="monitor-assignment" aria-label="子への依頼要約">
+                  <h3>依頼要約</h3>
+                  <p>{selected.agentWork.assignment}</p>
+                </section>
+              )}
               <section className="monitor-runtime" aria-label="実行設定">
                 <h3>このセッションの実行設定</h3>
                 <dl>
@@ -1501,6 +1637,16 @@ export function Monitor() {
                               )}
                             </span>
                           </button>
+                          <MonitorRelations
+                            session={session}
+                            parent={
+                              session.parentAppSessionId
+                                ? sessionById.get(session.parentAppSessionId)
+                                : undefined
+                            }
+                            children={childrenByParent.get(session.id) || []}
+                            onSelect={setSelectedId}
+                          />
                           {session.scope !== 'scheduler' && (
                             <div className="monitor-card-actions">
                               <button

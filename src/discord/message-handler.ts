@@ -1,6 +1,8 @@
+import { isWorkRequestPost } from '../agent-work-presentation.js';
 import { discordUserInput } from './user-input.js';
 import { isSecretSession, parseSecretCommand } from '../secret.js';
 import { handleSecretConversationCommand } from '../secret-conversation-command.js';
+import { relayDedicatedWorkInput } from '../agent-connection-work.js';
 import { findAgentWork, submitAgentWork } from '../agent-work.js';
 import { registerDiscordAgentWork } from './agent-work.js';
 import {
@@ -13,7 +15,12 @@ import {
 } from 'discord.js';
 import type { Config } from '../config.js';
 import type { AgentRunner, AgentTraceEvent, RunResult } from '../agent-runner.js';
-import { formatAgentErrorForUser } from '../errors.js';
+import {
+  AntigravityTimeoutError,
+  formatAgentErrorForUser,
+  formatAntigravityTimeoutWithPartial,
+  truncateAgentErrorDisplay,
+} from '../errors.js';
 import { consumeRestartNote } from '../restart-note.js';
 import { ClaudeCodeRunner } from '../claude-code.js';
 import { runWithBubbleEvents } from '../bubble-events-runner.js';
@@ -88,8 +95,10 @@ import {
 } from './message-utils.js';
 import { buildPrefetchedHistoryBlock } from '../prefetched-history.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { SharedProject } from '../project-catalog.js';
 import { ensureSessionWithWorkspace } from '../session-workspace.js';
 import { DiscordTurnCoordinator } from './turn-coordinator.js';
+import { DiscordPendingMessages, PENDING_MESSAGE_PREFIX } from './pending-messages.js';
 import { startAiSessionTitle } from '../ai-session-title.js';
 
 export function shouldProcessDiscordMessage(input: { system?: boolean }): boolean {
@@ -309,9 +318,11 @@ export async function processPrompt(
     userText?: string;
     completionUserId?: string | null;
   },
-  workspaceRegistry?: WorkspaceRegistry
+  workspaceRegistry?: WorkspaceRegistry,
+  newThreadTitleSource?: { request: string; reply?: string }
 ): Promise<string | null> {
   const startedAt = Date.now();
+  let reactionDone: Promise<unknown> = Promise.resolve();
   let replyMessage: Message | null = null;
   const toolHistory: string[] = []; // 完了後に表示する短いツール履歴
   // 表示状態のコア。エラー時に途中テキスト・ツール行を残すため関数スコープに置く
@@ -380,7 +391,7 @@ export async function processPrompt(
     console.log(
       `[xangi] Processing message in channel ${channelId}, runKey ${conversationChannelId}`
     );
-    if (actor?.react !== false) await message.react('👀').catch(() => {});
+    if (actor?.react !== false) reactionDone = message.react('👀').catch(() => {});
 
     const useStreaming = config.discord.streaming ?? true;
     const showThinking = config.discord.showThinking ?? true;
@@ -437,17 +448,68 @@ export async function processPrompt(
     });
     streamSession = session;
 
-    const settings = loadSettings();
-
-    if (
+    // Start independent history I/O alongside the initial reply; await it before the runner.
+    const historyPromise =
       !sessionEntry?.skipHistoryPrefetch &&
       !existingProviderSessionId &&
       config.historyPrefetch?.enabled
-    ) {
-      const prefetchedHistory = target.createdThreadName
-        ? buildPrefetchedHistoryBlock('Discord', [])
-        : await prefetchDiscordHistory(message, config.historyPrefetch.count);
-      prompt = `${prefetchedHistory}\n\n${prompt}`;
+        ? target.createdThreadName
+          ? Promise.resolve(buildPrefetchedHistoryBlock('Discord', []))
+          : prefetchDiscordHistory(message, config.historyPrefetch.count)
+        : undefined;
+
+    // 以降の追加投稿（続きチャンク・ファイル・完了通知）の送信先。
+    const outputChannel = target.outputChannel;
+
+    // 最初のメッセージを送信
+    const firstPayload = {
+      content: session.view().statusLine,
+      ...(showButtons && { components: [createProcessingButtons()] }),
+    };
+    replyMessage = await target.sendInitial(firstPayload);
+    latency.markInitialReply();
+
+    // プロセス再起動 (SIGTERM) で turn が中断されたとき、ストリーミング表示
+    // (ツール行 + ▌ / スピナー) を放置せず「中断」表示で確定させる (issue #293)
+    unregisterStreamFinalizer = registerStreamFinalizer(async () => {
+      session.finish();
+      if (!replyMessage) return;
+      const view = session.view();
+      const note = '⏸ プロセス再起動により中断されました';
+      const visibleText = stripReplySuggestionMarkup(view.text);
+      const body = visibleText ? `${visibleText}\n\n${note}` : note;
+      const content = appendToolHistory(body, view.toolLines).slice(0, DISCORD_MAX_LENGTH);
+      const updated = await replyMessage
+        .edit({ content, components: [] })
+        .then(() => true)
+        .catch(() => false);
+      if (!updated) return;
+      const tWorkdir = sessionWorkdir;
+      attachPlatformMessageIdToLast(tWorkdir, appSessionId, 'user', sourceMessageId);
+      ensureVisibleAssistantResponse(
+        tWorkdir,
+        appSessionId,
+        replyMessage.id,
+        content,
+        replyMessage.createdAt?.toISOString()
+      );
+    });
+
+    const settings = loadSettings();
+
+    if (historyPromise) {
+      prompt = `${await historyPromise}\n\n${prompt}`;
+    }
+    if (unregisterStreamFinalizer.isFinalized()) {
+      latency.finish('cancelled');
+      return null;
+    }
+
+    // タイムアウト UI の自動更新対象として登録 (runner.timeout-* で edit される)
+    // runner が agentRunner (DynamicRunnerManager) 経由のときのみ — needsSkipRunner で
+    // 別個に作った ClaudeCodeRunner には timeout イベントが流れないのでスキップ
+    if (showButtons && !needsSkipRunner) {
+      discordProcessingMessages.set(conversationChannelId, { message: replyMessage });
     }
 
     prompt = prependReferencedMessages(prompt, sessionWorkdir);
@@ -495,56 +557,18 @@ export async function processPrompt(
       prompt = appendReplySuggestionInstruction(prompt, replySuggestionCount);
     }
 
-    // 以降の追加投稿（続きチャンク・ファイル・完了通知）の送信先。
-    const outputChannel = target.outputChannel;
-
-    // 最初のメッセージを送信
-    const firstPayload = {
-      content: session.view().statusLine,
-      ...(showButtons && { components: [createProcessingButtons()] }),
-    };
-    replyMessage = await target.sendInitial(firstPayload);
-    latency.markInitialReply();
-
-    // タイムアウト UI の自動更新対象として登録 (runner.timeout-* で edit される)
-    // runner が agentRunner (DynamicRunnerManager) 経由のときのみ — needsSkipRunner で
-    // 別個に作った ClaudeCodeRunner には timeout イベントが流れないのでスキップ
-    if (showButtons && !needsSkipRunner) {
-      discordProcessingMessages.set(conversationChannelId, { message: replyMessage });
-    }
-
-    // プロセス再起動 (SIGTERM) で turn が中断されたとき、ストリーミング表示
-    // (ツール行 + ▌ / スピナー) を放置せず「中断」表示で確定させる (issue #293)
-    unregisterStreamFinalizer = registerStreamFinalizer(async () => {
-      session.finish();
-      if (!replyMessage) return;
-      const view = session.view();
-      const note = '⏸ プロセス再起動により中断されました';
-      const visibleText = stripReplySuggestionMarkup(view.text);
-      const body = visibleText ? `${visibleText}\n\n${note}` : note;
-      const content = appendToolHistory(body, view.toolLines).slice(0, DISCORD_MAX_LENGTH);
-      const updated = await replyMessage
-        .edit({ content, components: [] })
-        .then(() => true)
-        .catch(() => false);
-      if (!updated) return;
-      const tWorkdir = sessionWorkdir;
-      attachPlatformMessageIdToLast(tWorkdir, appSessionId, 'user', sourceMessageId);
-      ensureVisibleAssistantResponse(
-        tWorkdir,
-        appSessionId,
-        replyMessage.id,
-        content,
-        replyMessage.createdAt?.toISOString()
-      );
-    });
-
     let result: string;
     let newSessionId: string;
     let structuredAttachments: string[] | undefined;
 
     let aiTitleStarted = false;
-    const prefixTitle = truncateSessionTitle(stripPromptMetadata(prompt));
+    const prefixTitle = truncateSessionTitle(
+      stripPromptMetadata(
+        newThreadTitleSource
+          ? newThreadTitleSource.request || target.createdThreadName || ''
+          : prompt
+      )
+    );
     const startTitleIfNeeded = () => {
       if (
         aiTitleStarted ||
@@ -560,7 +584,15 @@ export async function processPrompt(
       aiTitleStarted = startAiSessionTitle({
         runner: agentRunner,
         appSessionId,
-        userText: prompt,
+        userText: newThreadTitleSource
+          ? [
+              newThreadTitleSource.request,
+              newThreadTitleSource.reply &&
+                `[Direct reply context, use only if relevant]\n${newThreadTitleSource.reply}`,
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : prompt,
         runOptions: {
           settingsChannelId: target.settingsChannelId,
           platform: 'discord',
@@ -734,9 +766,8 @@ export async function processPrompt(
     // 最初のメッセージでタイトル自動設定（既にタイトル付き or 抽出できなければ何もしない）
     const existingEntry = getSessionEntry(appSessionId);
     if (existingEntry && !existingEntry.title) {
-      const titleCandidate = truncateSessionTitle(stripPromptMetadata(prompt));
-      if (titleCandidate) {
-        updateSessionTitle(appSessionId, titleCandidate);
+      if (prefixTitle) {
+        updateSessionTitle(appSessionId, prefixTitle);
       }
     }
     console.log(
@@ -879,11 +910,20 @@ export async function processPrompt(
 
     // エラー詳細を表示（途中のテキスト・ツール履歴を残す）
     const lastStreamedText = streamSession?.lastText ?? '';
-    const prefix = lastStreamedText ? lastStreamedText + '\n\n' : '';
-    const errorMessage = appendToolHistory(
-      `${prefix}${errorDetail}`,
+    const prefix =
+      lastStreamedText && !(error instanceof AntigravityTimeoutError)
+        ? lastStreamedText + '\n\n'
+        : '';
+    const errorContent = appendToolHistory(
+      error instanceof AntigravityTimeoutError
+        ? formatAntigravityTimeoutWithPartial(error)
+        : `${prefix}${errorDetail}`,
       streamSession?.currentToolLines ?? []
-    ).slice(0, DISCORD_MAX_LENGTH);
+    );
+    const errorMessage =
+      error instanceof AntigravityTimeoutError
+        ? truncateAgentErrorDisplay(errorContent, DISCORD_MAX_LENGTH)
+        : errorContent.slice(0, DISCORD_MAX_LENGTH);
     if (replyMessage) {
       await replyMessage.edit({ content: errorMessage, components: [] }).catch(() => {});
     } else {
@@ -898,10 +938,14 @@ export async function processPrompt(
   } finally {
     // 正常完了・エラー処理後は shutdown finalizer の対象から外す
     unregisterStreamFinalizer?.();
-    // 👀 リアクションを削除
-    await message.reactions.cache
-      .find((r) => r.emoji.name === '👀')
-      ?.users.remove(message.client.user?.id)
+    // Cosmetic reaction I/O must not hold the conversation busy. If addition finishes
+    // after the turn, remove it afterwards so a late 👀 is not left behind.
+    void reactionDone
+      .then(() =>
+        message.reactions.cache
+          .find((r) => r.emoji.name === '👀')
+          ?.users.remove(message.client.user?.id)
+      )
       .catch((err) => {
         console.error('[xangi] Failed to remove 👀 reaction:', err.message || err);
       });
@@ -964,6 +1008,7 @@ export interface MessageHandlerDeps {
   workdir: string;
   workspaceRegistry: WorkspaceRegistry;
   turnCoordinator?: DiscordTurnCoordinator;
+  acceptWorkChannelMessage?: (channelId: string) => boolean;
 }
 
 export interface DiscordRemoteInput {
@@ -985,7 +1030,11 @@ export interface DiscordRemoteInputBridge {
     webInput?: { message: string; attachments: string[] };
     assistantName?: string;
   }): Promise<string[]>;
-  createSession?(channelId: string, title: string): Promise<{ sessionId: string }>;
+  createSession?(
+    channelId: string,
+    title: string,
+    project?: SharedProject
+  ): Promise<{ sessionId: string }>;
 
   continueSession(input: DiscordRemoteInput): Promise<{ response: string | null }>;
 }
@@ -999,6 +1048,19 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
   const { client, config, agentRunner, workdir, workspaceRegistry } = deps;
   const turnCoordinator = deps.turnCoordinator ?? new DiscordTurnCoordinator();
   const pendingThreadTitles = new Map<string, string>();
+  const pendingMessages = new DiscordPendingMessages(turnCoordinator);
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isButton() || !interaction.customId.startsWith(PENDING_MESSAGE_PREFIX)) return;
+    const allowed =
+      config.discord.allowedUsers?.includes('*') ||
+      config.discord.allowedUsers?.includes(interaction.user.id) ||
+      false;
+    try {
+      await pendingMessages.handle(interaction, allowed);
+    } catch (error) {
+      console.error('[xangi] Pending message interaction failed:', error);
+    }
+  });
 
   // 同じ bot からの連続返信を制限するためのカウンタ (channelId → {lastBotId, count})。
   // 別 bot や人間のメッセージが入ったらリセット。RESPOND_TO_BOTS_MAX_CONSECUTIVE で上限制御。
@@ -1075,7 +1137,7 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
       const allowedBots = config.discord.respondToBots ?? [];
       const allowAll = allowedBots.includes('*');
       const isAllowed = allowAll || allowedBots.includes(message.author.id);
-      if (!isAllowed) return;
+      if (!isAllowed || isWorkRequestPost(message.content)) return;
       // 連続返信制限チェック (default 3 回、0 以下は無制限)
       const maxConsec = config.discord.respondToBotsMaxConsecutive ?? 3;
       if (maxConsec > 0) {
@@ -1123,13 +1185,42 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
       parentChannelId !== null && !!getActiveSessionId(message.channel.id);
 
     const workRun = findAgentWork('discord', message.channel.id);
+    if (workRun?.workThread?.connectionId && !workRun.workThread.relayed) return;
+    const allowedUser =
+      config.discord.allowedUsers?.includes('*') ||
+      config.discord.allowedUsers?.includes(message.author.id);
+    if (parentChannelId && !message.author.bot && allowedUser) {
+      try {
+        const route = await relayDedicatedWorkInput({
+          action: 'lookup',
+          threadId: message.channel.id,
+          userId: message.author.id,
+        });
+        if (route === 'ignore') return;
+        if (route === 'accept') {
+          const response = await relayDedicatedWorkInput({
+            action: 'input',
+            threadId: message.channel.id,
+            userId: message.author.id,
+            messageId: message.id,
+            text: message.content,
+            hasAttachments: message.attachments.size > 0,
+          });
+          if (response) await message.reply({ content: response, allowedMentions: { parse: [] } });
+          return;
+        }
+      } catch (error) {
+        await message.reply({
+          content: formatAgentErrorForUser(error),
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+    }
+    if (workRun?.workThread?.relayed) return;
     if (!isMentioned && !isDM && !isAutoReplyChannel && !hasActiveThreadSession && !workRun) return;
 
-    if (
-      !isFromAllowedBot &&
-      !config.discord.allowedUsers?.includes('*') &&
-      !config.discord.allowedUsers?.includes(message.author.id)
-    ) {
+    if (!isFromAllowedBot && !allowedUser) {
       console.log(`[xangi] Unauthorized user: ${message.author.id} (${message.author.tag})`);
       return;
     }
@@ -1154,29 +1245,31 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
       return;
     }
 
-    let prompt = message.content
+    try {
+      if (deps.acceptWorkChannelMessage?.(parentChannelId ?? message.channel.id) === false) return;
+    } catch (error) {
+      console.warn(
+        '[discord] Work channel Bot routing failed:',
+        error instanceof Error ? error.message : String(error)
+      );
+      return;
+    }
+
+    const requestText = message.content
       .replace(/<@[!&]?\d+>/g, '') // ユーザーメンションのみ削除（チャンネルメンションは残す）
       .replace(/\s+/g, ' ')
       .trim();
 
     const skipPermissions = config.agent.config.skipPermissions ?? false;
 
-    // Discordリンクからメッセージ内容を取得
-    prompt = await fetchDiscordLinkContent(client, prompt);
-
-    // 既存スレッド内の発言では、スレッド元メッセージを明示的にプロンプトへ追加する。
-    // Discord のスレッド履歴だけでは親チャンネル側の starter message が見えず、
-    // 「このスレッドの最初の話題」を取り違えるため。
-    const threadStarterContent = await fetchThreadStarterContent(message);
-    if (threadStarterContent) {
-      prompt = threadStarterContent + prompt;
-    }
-
-    // 返信元メッセージを取得してプロンプトに追加
-    const replyContent = await fetchReplyContent(message);
-    if (replyContent) {
-      prompt = replyContent + prompt;
-    }
+    // These lookups use only the original message and can run independently.
+    // Compose in the original order after all results arrive.
+    const [linkedPrompt, threadStarterContent, reply] = await Promise.all([
+      fetchDiscordLinkContent(client, requestText),
+      fetchThreadStarterContent(message),
+      fetchReplyContent(message),
+    ]);
+    let prompt = (reply?.prompt || '') + (threadStarterContent || '') + linkedPrompt;
 
     // チャンネルメンションにID注釈を追加（展開前に実行）
     prompt = annotateChannelMentions(prompt);
@@ -1184,17 +1277,25 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
     // チャンネルメンションから最新メッセージを取得
     prompt = await fetchChannelMessages(client, prompt);
 
-    // 添付ファイルをダウンロード
+    // 今回の添付と、直接返信元の画像を同じ入力経路へ載せる。
     const attachmentPaths: string[] = [];
-    if (message.attachments.size > 0) {
-      for (const [, attachment] of message.attachments) {
-        try {
-          const filePath = await downloadFile(attachment.url, attachment.name || 'file');
-          attachmentPaths.push(filePath);
-        } catch (err) {
-          console.error(`[xangi] Failed to download attachment: ${attachment.name}`, err);
-        }
+    const failedReplyImages: string[] = [];
+    const attachments = [
+      ...Array.from(message.attachments.values(), (attachment) => ({ attachment, isReply: false })),
+      ...(reply?.images ?? []).map((attachment) => ({ attachment, isReply: true })),
+    ];
+    for (const { attachment, isReply } of attachments) {
+      const name = attachment.name || 'file';
+      try {
+        const filename = isReply ? `reply-${attachment.id}-${name}` : name;
+        attachmentPaths.push(await downloadFile(attachment.url, filename));
+      } catch (err) {
+        if (isReply) failedReplyImages.push(name);
+        console.error(`[xangi] Failed to download attachment: ${name}`, err);
       }
+    }
+    if (failedReplyImages.length) {
+      prompt += `\n[取得できなかった返信元画像: ${failedReplyImages.join(', ')}]`;
     }
 
     // テキストも添付もない場合はスキップ
@@ -1218,10 +1319,21 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
 
     const target = await resolveDiscordMessageTarget(message, channelId, config, settings);
     const runKey = target.conversationChannelId;
+    // 命名には展開前の依頼本文と、取得できた直接返信元の本文だけを使う。
+    const newThreadTitleSource =
+      target.createdThreadName !== null
+        ? {
+            request: requestText.replace(/<#(\d+)>/g, (mention, id: string) => {
+              const channel = message.mentions.channels.get(id);
+              return channel && 'name' in channel && channel.name ? `#${channel.name}` : mention;
+            }),
+            reply: reply?.text,
+          }
+        : undefined;
 
     // ここへ到達するのは、メンション / DM / autoreply のいずれかで bot 宛てと
     // 判定済みのメッセージだけ。同じ実行キーが処理中またはqueue待ちなら起動しない。
-    const run = await turnCoordinator.tryRun(runKey, () =>
+    const processMessage = () =>
       processPrompt(
         message,
         agentRunner,
@@ -1231,14 +1343,17 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
         config,
         target,
         undefined,
-        workspaceRegistry
-      )
-    );
+        workspaceRegistry,
+        newThreadTitleSource
+      );
+    const run = await turnCoordinator.tryRun(runKey, processMessage);
     if (!run.accepted) {
-      console.log(`[xangi] Rejecting message in busy run: ${runKey}`);
-      await target.sendInitial({
-        content: '⏳ 現在処理中です。完了後にもう一度送ってください。',
-        allowedMentions: { parse: [], repliedUser: false },
+      await pendingMessages.offer({
+        ownerId: message.author.id,
+        channelId: target.conversationChannelId,
+        key: runKey,
+        run: processMessage,
+        send: target.sendInitial,
       });
     }
   });
@@ -1339,7 +1454,7 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
       // Callers attach ids[0] to the assistant transcript, so keep the answer first.
       return [...ids, ...inputIds];
     },
-    async createSession(channelId, title) {
+    async createSession(channelId, title, project) {
       const channel = await client.channels.fetch(channelId);
       if (!channel || !('threads' in channel) || channel.type !== 0)
         throw new Error('Discordのテキストチャンネルを選択してください');
@@ -1352,6 +1467,8 @@ export function registerDiscordMessageHandlers(deps: MessageHandlerDeps): Discor
         contextKey: thread.id,
         bindingKey: channelId,
         registry: workspaceRegistry,
+        project,
+        webLinked: true,
       });
       pendingThreadTitles.set(result.appSessionId, title);
       return { sessionId: result.appSessionId };

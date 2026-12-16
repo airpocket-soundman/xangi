@@ -10,6 +10,12 @@
 
 Claude Code、Codex、OpenCode、Cursor CLI、Grok CLI、Antigravity CLI、GitHub Copilot CLI、Local LLMを、Discord、Slack、Telegram、Web Chat、LINEから使えるAIアシスタントです。Discordを推奨しますが、ブラウザだけでも利用できます。
 
+[xangi公式サイト](https://xangi.pages.dev/)
+
+<p>
+  <img src="docs/images/xangi-cover.png" width="640" alt="xangiのカバー画像。青いxマークとWeb Chatのイラスト">
+</p>
+
 ## 主な機能
 
 - 好きなAIエージェントをDiscordやWeb Chatなどから利用
@@ -46,6 +52,8 @@ xangiはチャット接続、会話の継続、自動起動を担当します。
 
 macOS、Linux、WSL2で共通です。
 
+AIサービスの利用条件は、提供会社・サービス・契約プラン・認証方式（サブスクリプションのログインやAPIキーなど）によって異なります。利用するAIサービスの最新の規約・公式案内を確認してください。確認先の例は[AIサービスの利用規約](docs/usage.md#aiサービスの利用規約)にまとめています。
+
 1. 利用するAIツールを1つ準備します。例はCodexです。
 
    ```bash
@@ -72,6 +80,8 @@ macOS、Linux、WSL2で共通です。
 xangi doctor
 ```
 
+`xangi update`は本体・workerを自動再起動せず、更新の反映には`xangi restart`が必要と案内します。今すぐ再起動する場合は、xangiとの会話で「再起動して」と依頼する方法も案内します。managed版は同期実行し、変更なしの場合は更新済みと表示します。明示的な`xangi restart`は独立helperへ引き継ぎ、表示された`xangi restart status <job-id>`で完了・失敗を確認します。外部ターミナルでは`xangi restart --wait`で完了と終了コードを待てます。LinuxのPM2本体だけが稼働するcheckoutはPM2 helperを使い、systemdを追加必須にしません。
+
 詳しいインストール、更新、削除、設定保存先は[使い方ガイド](docs/usage.md#gitを使わない初回インストール)を参照してください。
 
 ## 使い始める
@@ -86,6 +96,8 @@ xangi doctor
 - サービスを起動していない場合: `xangi service start`
 
 チャットコマンド、Terminal CLI、スケジューラー、Docker、Local LLM、環境変数の詳細は[使い方ガイド](docs/usage.md)にまとめています。
+
+DiscordとWebの操作一覧は`/help`で確認できます。スキルは`/skill 名前`または`/スキル名`、モデル一覧は`/backend models`です。Discordの`/autoreply`と`/threadmode`は維持し、その他の細かな設定は`/settings`にまとめています。
 
 ## プラットフォーム設定
 
@@ -137,17 +149,17 @@ docker compose up xangi-gpu -d --build
 
 ## 拡張機能
 
+拡張機能は、専用の操作やサービスをxangiの会話・画面・起動管理へ接続するソフトウェアです。画面、AI、デバイス連携、データ管理などを必要に応じて組み合わせられます。既存のツールと作業手順で足りる場合はスキルだけでも実現できます。
+
 Web UIの「設定」では全ランタイム設定と日常運用向けの起動設定を、反映タイミング付きで変更できます。チャンネル固有設定は名前で選び、保存値と実効値を確認できます。対応する全AIエージェントCLIのログイン状態・versionを一覧し、確認後に公式自己更新を実行できます。APIキーは値を再表示しない書き込み専用入力から既存のローカル秘密情報ストアへ保存できます。「拡張」からは外部機能を追加・管理できます。詳しくは[使い方ガイド](docs/usage.md#webチャットui)と[Extension連携](docs/usage.md#extension連携)を参照してください。
 
-- [xangi-search](https://github.com/karaage0703/xangi-search) - ワークスペースを検索する拡張機能
-- [xangi-stackchan](https://github.com/karaage0703/xangi-stackchan) - xangiの応答をM5Stackで喋らせ、表情や首振りと連動する拡張機能
-- [xangi-even-g2](https://github.com/karaage0703/xangi-even-g2) - Even Realities G2からxangiを操作するEven Hubアプリとbridgeの拡張機能
-- [xangi-avatar](https://github.com/karaage0703/xangi-avatar) - 音声会話・画面共有・OBSに対応するブラウザ2Dアバター
-- [xangi-terminal](https://github.com/karaage0703/xangi-terminal) - ブラウザからシェルを操作し、自然言語でコマンドを提案するターミナル
-- [xangi-dots](https://github.com/karaage0703/xangi-dots) - Dotsとの双方向の依頼・回答・ファイル転送、進捗通知
-- [xangi-stopwatch](https://github.com/karaage0703/xangi-stopwatch) - 本体マイク・画面・スピーカーでの会話、USB・Tailscale接続
-- [xangi-tasks](https://github.com/karaage0703/xangi-tasks) - タスク整理・カテゴリ管理と、タスクからxangiへの仕事の依頼
-- [xangi-remote-desktop](https://github.com/karaage0703/xangi-remote-desktop) - 同じPCのVNC画面をブラウザから閲覧・操作
+### 公式拡張
+
+[公式拡張一覧](https://xangi.pages.dev/extensions/)で、各拡張の機能とGitHubリポジトリを確認できます。
+
+### コミュニティ拡張
+
+公開された拡張は[コミュニティ拡張カタログ](https://xangi.pages.dev/community/)で探せます。Web UIの「拡張」→「コミュニティ拡張」から、掲載コミットのセットアップを開始できます。
 
 ## 関連プロジェクト
 
@@ -157,6 +169,8 @@ Web UIの「設定」では全ランタイム設定と日常運用向けの起�
 
 - [使い方ガイド](docs/usage.md) - コマンド、設定、Docker、Local LLM、複数instance、トラブルシューティング
 - [設計ドキュメント](docs/design.md) - アーキテクチャ、コンポーネント、データフロー
+- [拡張開発ガイド](docs/extension-development.md) - 作成コマンドと選択式テンプレート、設計思想、AIとの開発、接続契約、互換性
+- [拡張UI開発ガイド（推奨）](docs/extension-ui.md): 配色・文字・テーマ・操作状態・用途別の例外。
 - [外部イベントストリーム](docs/events.md) - SSEとdevice入力API
 - [インスタンス間チャット](docs/inter-instance-chat.md) - 認証付きHTTPによる別マシン対応の指名問い合わせ
 

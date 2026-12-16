@@ -27,6 +27,10 @@ export interface AgentRun {
   teamId?: string;
   teamTurnId?: string;
   teamPhase?: string;
+  teamMemberId?: string;
+  requestId?: string;
+  requestSignature?: string;
+  contextMode?: 'fresh' | 'history';
   /** Self-requests cannot consult default; an explicit Team grant is separate. */
   selfDelegation?: boolean;
   teamDelegation?: TeamDelegationPolicy;
@@ -88,6 +92,10 @@ export interface CreateAgentRunInput {
   teamId?: string;
   teamTurnId?: string;
   teamPhase?: string;
+  teamMemberId?: string;
+  requestId?: string;
+  requestSignature?: string;
+  contextMode?: 'fresh' | 'history';
   /** Self-requests cannot consult default; an explicit Team grant is separate. */
   selfDelegation?: boolean;
   teamDelegation?: TeamDelegationPolicy;
@@ -120,6 +128,17 @@ export class AgentRunStore {
     return new AgentRunStore(join(dataDir, FILE_NAME));
   }
 
+  /** Read connection routing metadata without starting recovery in another runtime's store. */
+  static storedWorkRoutes(dataDir: string) {
+    try {
+      const state = JSON.parse(readFileSync(join(dataDir, FILE_NAME), 'utf8')) as State;
+      return state.runs.map(({ id, agentId, workThread }) => ({ id, agentId, workThread }));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
   list(): AgentRun[] {
     return [...this.state.runs]
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
@@ -149,6 +168,10 @@ export class AgentRunStore {
       teamId: input.teamId,
       teamTurnId: input.teamTurnId,
       teamPhase: input.teamPhase,
+      teamMemberId: input.teamMemberId,
+      requestId: input.requestId,
+      requestSignature: input.requestSignature,
+      contextMode: input.contextMode,
       selfDelegation: input.selfDelegation === true,
       teamDelegation: input.teamDelegation && structuredClone(input.teamDelegation),
       delegationRootId: input.delegationRootId,

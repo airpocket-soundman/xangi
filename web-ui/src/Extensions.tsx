@@ -1,6 +1,7 @@
 import { ExtensionIcon, shortExtensionName } from './ExtensionIcon';
 import { useExtensionFavorites } from './extensionFavorites';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { CommunityExtensions } from './CommunityExtensions';
 import { AppTopbar } from './AppTopbar';
 import { getJson, requestJson } from './api';
 import { openSetupSession } from './extensionSetup';
@@ -9,6 +10,7 @@ interface ExtensionEntry {
   community?: boolean;
   id: string;
   displayName: string;
+  iconPath?: string;
   description?: string;
   permissions?: string[];
   version?: string;
@@ -26,6 +28,7 @@ interface ExtensionEntry {
     repositoryUrl: string;
     commitSha: string;
     license?: string;
+    communityCatalog?: true;
   };
 }
 
@@ -147,6 +150,18 @@ export function Extensions() {
     openSetupSession(result);
   };
 
+  const requestCommunitySetup = async (
+    url: string,
+    expectedExtensionId: string,
+    commitSha: string
+  ) => {
+    const result = await requestJson<ExtensionSetupResponse>('/api/extensions/community', {
+      method: 'POST',
+      body: JSON.stringify({ url, expectedExtensionId, commitSha }),
+    });
+    openSetupSession(result);
+  };
+
   const requestExtensionAction = async (
     extension: ExtensionEntry,
     action: 'setup' | 'uninstall' | 'update'
@@ -209,9 +224,6 @@ export function Extensions() {
 
         <section className="extension-favorites" aria-labelledby="extension-favorites-title">
           <h2 id="extension-favorites-title">お気に入り</h2>
-          <p>
-            左メニューから拡張を開けます。スマホでは「その他」に表示します。表示名・登録・表示順は端末間で共通です。
-          </p>
           {favorites.error ? <p role="alert">{favorites.error}</p> : null}
           {favorites.loading ? (
             <p>読み込み中…</p>
@@ -222,9 +234,17 @@ export function Extensions() {
               {favorites.favorites.map((favorite, index) => (
                 <li key={favorite.id}>
                   <div className="extension-favorite-identity">
-                    <ExtensionIcon id={favorite.id} />
+                    <ExtensionIcon id={favorite.id} iconPath={favorite.iconPath} />
                     <div>
-                      <span>{favorite.displayName}</span>
+                      <a
+                        href={
+                          favorite.available
+                            ? `/extensions/${encodeURIComponent(favorite.id)}`
+                            : '/extensions'
+                        }
+                      >
+                        {favorite.displayName}
+                      </a>
                       <small>{favorite.id}</small>
                       {!favorite.available ? <small>利用できません</small> : null}
                     </div>
@@ -264,6 +284,22 @@ export function Extensions() {
                     </form>
                   ) : null}
                   <div className="extension-favorite-controls">
+                    <button
+                      type="button"
+                      aria-label={`${favorite.displayName}のサイドバー表示`}
+                      aria-pressed={favorite.showInSidebar !== false}
+                      disabled={favorites.saving}
+                      onClick={() =>
+                        void favorites.update(
+                          favorite.id,
+                          'set-sidebar',
+                          undefined,
+                          favorite.showInSidebar === false
+                        )
+                      }
+                    >
+                      サイドバー表示: {favorite.showInSidebar !== false ? 'ON' : 'OFF'}
+                    </button>
                     <button
                       type="button"
                       disabled={favorites.saving}
@@ -306,14 +342,14 @@ export function Extensions() {
           )}
         </section>
 
-        <section className="extension-repository" aria-labelledby="extension-repository-title">
-          <div>
-            <h2 id="extension-repository-title">GitHubリポジトリから追加</h2>
-            <p>
-              公開リポジトリのrootにある <code>xangi-extension.json</code>{' '}
-              を検証し、専用のセットアップ会話を開きます。
-            </p>
-          </div>
+        <details className="extension-repository">
+          <summary>
+            <h2>GitHubリポジトリから追加</h2>
+          </summary>
+          <p>
+            公開リポジトリの <code>xangi-extension.json</code>{' '}
+            を検証し、セットアップ会話を開きます。
+          </p>
           <form onSubmit={(event) => void addRepository(event)}>
             <label htmlFor="extension-repository-url">リポジトリURL</label>
             <div className="extension-repository-controls">
@@ -332,7 +368,14 @@ export function Extensions() {
               </button>
             </div>
           </form>
-        </section>
+        </details>
+
+        <CommunityExtensions
+          requestSetup={requestCommunitySetup}
+          registeredRepositories={extensions.flatMap((entry) =>
+            entry.source ? [entry.source.repositoryUrl.toLowerCase()] : []
+          )}
+        />
 
         {error ? (
           <div className="extensions-notice error" role="alert">
@@ -351,9 +394,7 @@ export function Extensions() {
         ) : extensions.length === 0 ? (
           <div className="extensions-empty">
             <h2>利用できるextensionはありません</h2>
-            <p>
-              上の入力欄へ公開GitHubリポジトリURLを入力するか、開発用manifestを設定してください。
-            </p>
+            <p>「GitHubリポジトリから追加」を開くか、開発用manifestを設定してください。</p>
           </div>
         ) : (
           <section className="extension-list" aria-label="利用可能なextension">
@@ -363,8 +404,8 @@ export function Extensions() {
                 <article className="extension-row" key={extension.id}>
                   <div className="extension-main" aria-live="polite">
                     <div className="extension-title-row">
-                      <ExtensionIcon id={extension.id} />
-                      <h2>{shortExtensionName(extension.displayName)}</h2>
+                      <ExtensionIcon id={extension.id} iconPath={extension.iconPath} />
+                      <h2>{shortExtensionName(extension.id)}</h2>
                       <span className={`extension-status ${extension.healthy ? 'healthy' : ''}`}>
                         {statusLabel(extension)}
                       </span>
@@ -394,7 +435,15 @@ export function Extensions() {
                               {new URL(extension.source.repositoryUrl).pathname.slice(1)}
                             </a>
                             {' @ '}
-                            {extension.source.commitSha.slice(0, 7)}
+                            <a
+                              href={`${extension.source.repositoryUrl}/commit/${extension.source.commitSha}`}
+                              title={extension.source.commitSha}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {extension.source.commitSha.slice(0, 7)}
+                            </a>
+                            {extension.source.communityCatalog ? ' · コミュニティカタログ' : ''}
                             {extension.source.license ? ` · ${extension.source.license}` : ''}
                           </dd>
                         </div>
@@ -447,9 +496,7 @@ export function Extensions() {
                         className="extension-open"
                         type="button"
                         onClick={() =>
-                          window.location.assign(
-                            `/api/extensions/${encodeURIComponent(extension.id)}/ui`
-                          )
+                          window.location.assign(`/extensions/${encodeURIComponent(extension.id)}`)
                         }
                         disabled={
                           !extension.actionsAvailable || !extension.healthy || Boolean(actionId)
@@ -475,7 +522,11 @@ export function Extensions() {
                         onClick={() => void requestExtensionAction(extension, 'update')}
                         disabled={!extension.actionsAvailable || Boolean(actionId)}
                       >
-                        {busy ? '確認中…' : '更新を確認'}
+                        {busy
+                          ? '確認中…'
+                          : extension.source?.communityCatalog
+                            ? '掲載コミットの更新を確認'
+                            : '更新を確認'}
                       </button>
                     ) : null}
                     <button

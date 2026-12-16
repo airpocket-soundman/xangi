@@ -1,3 +1,5 @@
+import { ApplyBadge } from './ApplyBadge';
+import { RestartGuidance } from './RestartGuidance';
 import { ConfiguredChannels } from './ConfiguredChannels';
 import {
   CatalogCreateButton,
@@ -20,9 +22,11 @@ interface StartupSetting {
   key: string;
   label: string;
   description: string;
-  type: 'boolean' | 'integer' | 'number' | 'select' | 'text';
+  type: 'boolean' | 'integer' | 'number' | 'select' | 'text' | 'textarea';
   value: string;
   options?: string[];
+  optionLabels?: Record<string, string>;
+  maxLength?: number;
   min?: number;
   max?: number;
 }
@@ -39,6 +43,7 @@ interface ConnectionGroup {
     key: string;
     label: string;
     configured: boolean;
+    overriddenByEmptyEnv?: boolean;
     type: 'password' | 'text';
   }>;
 }
@@ -116,12 +121,6 @@ interface ChannelRuntimeSettings extends ChannelBackendSnapshot {
   threadMode?: { value: string; effective: string };
 }
 
-function ApplyBadge({ mode }: { mode: ApplyMode | 'restart' }) {
-  const label =
-    mode === 'immediate' ? '即時反映' : mode === 'next-turn' ? '次のturnから' : '再起動後';
-  return <span className={`settings-apply-badge ${mode}`}>{label}</span>;
-}
-
 function StartupField({
   setting,
   saving,
@@ -137,7 +136,7 @@ function StartupField({
     <div className="settings-startup-row">
       <div>
         <label htmlFor={`setting-${setting.key}`}>{setting.label}</label>
-        <p>{setting.description}</p>
+        <p id={`setting-description-${setting.key}`}>{setting.description}</p>
         <code>{setting.key}</code>
       </div>
       <div className="settings-startup-control">
@@ -151,11 +150,23 @@ function StartupField({
             {(setting.type === 'boolean' ? ['true', 'false'] : setting.options || []).map(
               (option) => (
                 <option value={option} key={option}>
-                  {option === 'true' ? 'ON' : option === 'false' ? 'OFF' : option}
+                  {setting.optionLabels?.[option] ??
+                    (option === 'true' ? 'ON' : option === 'false' ? 'OFF' : option)}
                 </option>
               )
             )}
           </select>
+        ) : setting.type === 'textarea' ? (
+          <textarea
+            id={`setting-${setting.key}`}
+            aria-describedby={`setting-description-${setting.key}`}
+            value={value}
+            rows={6}
+            maxLength={setting.maxLength}
+            placeholder="空欄で既定の回答文を使います"
+            onChange={(event) => setValue(event.target.value)}
+            disabled={saving}
+          />
         ) : (
           <input
             id={`setting-${setting.key}`}
@@ -190,6 +201,7 @@ export function Settings() {
     []
   );
   const [workspaces, setWorkspaces] = useState<RegisteredWorkspace[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(true);
   const [workspacesStatus, setWorkspacesStatus] = useState('');
   const [workspaceFormOpen, setWorkspaceFormOpen] = useState(false);
   const [editingWorkspace, setEditingWorkspace] = useState<RegisteredWorkspace>();
@@ -197,6 +209,7 @@ export function Settings() {
   const [workspacePath, setWorkspacePath] = useState('');
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
   const [workspaceToRemove, setWorkspaceToRemove] = useState<RegisteredWorkspace>();
+  const [workspaceRemoveError, setWorkspaceRemoveError] = useState('');
   const [platform, setPlatform] = useState<'discord' | 'slack'>('discord');
   const [channelId, setChannelId] = useState('');
   const [channels, setChannels] = useState<SettingsChannel[]>([]);
@@ -211,6 +224,7 @@ export function Settings() {
   const [saving, setSaving] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [showRestartGuidance, setShowRestartGuidance] = useState(false);
   const [updateTarget, setUpdateTarget] = useState<BackendAuthenticationStatus>();
   const [updatingBackend, setUpdatingBackend] = useState('');
   const [updateStatus, setUpdateStatus] = useState('');
@@ -218,16 +232,20 @@ export function Settings() {
 
   useEffect(() => {
     const focusSection = () => {
+      if (loading || workspacesLoading) return;
       const id = window.location.hash.slice(1);
-      if (id !== 'agents' && id !== 'teams' && id !== 'workspaces') return;
       const section = document.getElementById(id);
-      section?.scrollIntoView({ block: 'start' });
-      section?.focus({ preventScroll: true });
+      if (!section?.matches('.settings-content :is(.settings-card, .settings-startup-section)'))
+        return;
+      section.scrollIntoView({ block: 'start' });
+      const target =
+        section instanceof HTMLDetailsElement ? section.querySelector('summary') : section;
+      target?.focus({ preventScroll: true });
     };
-    if (!loading) focusSection();
+    focusSection();
     window.addEventListener('hashchange', focusSection);
     return () => window.removeEventListener('hashchange', focusSection);
-  }, [loading]);
+  }, [loading, workspacesLoading]);
 
   useEffect(() => {
     void Promise.all([
@@ -258,12 +276,17 @@ export function Settings() {
 
   const loadWorkspaces = () => {
     setWorkspacesStatus('');
-    void getJson<{ workspaces: RegisteredWorkspace[] }>('/api/workspaces')
+    void getJsonWithTimeout<{ workspaces: RegisteredWorkspace[] }>(
+      '/api/workspaces',
+      15_000,
+      'ワークスペース一覧の読み込みがタイムアウトしました。'
+    )
       .then((result) => setWorkspaces(result.workspaces))
       .catch((cause) => {
         setWorkspaces([]);
         setWorkspacesStatus(cause instanceof Error ? cause.message : String(cause));
-      });
+      })
+      .finally(() => setWorkspacesLoading(false));
   };
 
   useEffect(loadWorkspaces, []);
@@ -394,6 +417,7 @@ export function Settings() {
   };
 
   const updateStartup = async (key: string, value: string) => {
+    setShowRestartGuidance(false);
     setSaving(key);
     setError('');
     setMessage('');
@@ -403,6 +427,7 @@ export function Settings() {
         { method: 'POST', body: JSON.stringify({ key, value }) }
       );
       setStartupGroups(result.groups);
+      setShowRestartGuidance(true);
       setMessage(result.message);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -412,6 +437,7 @@ export function Settings() {
   };
 
   const updateConnection = async (key: string) => {
+    setShowRestartGuidance(false);
     const value = connectionValues[key]?.trim();
     if (!value) {
       setError('新しい値を入力してください');
@@ -428,6 +454,7 @@ export function Settings() {
       setConnectionGroups(result.groups);
       setBackendAuthentication(result.backends);
       setConnectionValues((current) => ({ ...current, [key]: '' }));
+      setShowRestartGuidance(true);
       setMessage(result.message);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -474,8 +501,9 @@ export function Settings() {
   };
 
   const unregisterWorkspace = async () => {
-    if (!workspaceToRemove) return;
+    if (!workspaceToRemove || saving === 'workspace-remove') return;
     setSaving('workspace-remove');
+    setWorkspaceRemoveError('');
     setError('');
     setMessage('');
     try {
@@ -487,7 +515,7 @@ export function Settings() {
       setMessage('Workspaceの登録を解除しました。ディレクトリとファイルは残っています');
       setWorkspaceToRemove(undefined);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setWorkspaceRemoveError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSaving('');
     }
@@ -498,13 +526,17 @@ export function Settings() {
       <AppTopbar current="settings" />
       <main className="settings-content">
         <header className="settings-header">
-          <p className="settings-kicker">Runtime configuration</p>
           <h1>設定</h1>
-          <p>ランタイム設定と起動設定をまとめ、反映されるタイミングを明記します。</p>
           <nav className="settings-section-links" aria-label="設定項目">
-            <a href="#workspaces">ワークスペース</a>
-            <a href="#agents">エージェント</a>
-            <a href="#teams">チーム</a>
+            {settings && (
+              <>
+                <a href="#workspaces">ワークスペース</a>
+                <a href="#agents">エージェント</a>
+                <a href="#teams">チーム</a>
+                <a href="#connections">接続とAPIキー</a>
+                {startupGroups.length > 0 && <a href="#startup">起動設定</a>}
+              </>
+            )}
           </nav>
         </header>
 
@@ -520,6 +552,8 @@ export function Settings() {
           </p>
         ) : null}
 
+        {showRestartGuidance && <RestartGuidance />}
+
         {settings ? (
           <div className="settings-sections">
             <section
@@ -529,10 +563,7 @@ export function Settings() {
               tabIndex={-1}
             >
               <div className="settings-card-heading">
-                <div>
-                  <h2 id="settings-workspace-title">ワークスペース</h2>
-                  <p>Projectや会話で使う作業ディレクトリを追加・管理します。</p>
-                </div>
+                <h2 id="settings-workspace-title">ワークスペース</h2>
                 {!workspaceFormOpen && (
                   <CatalogCreateButton
                     label="ワークスペース"
@@ -618,7 +649,10 @@ export function Settings() {
                               : undefined
                           }
                           deleteLabel="登録解除"
-                          onDelete={() => setWorkspaceToRemove(workspace)}
+                          onDelete={() => {
+                            setWorkspaceRemoveError('');
+                            setWorkspaceToRemove(workspace);
+                          }}
                           onEdit={() => {
                             setEditingWorkspace(workspace);
                             setWorkspaceName(workspace.name);
@@ -648,6 +682,7 @@ export function Settings() {
 
             <AgentSettings
               workspaces={workspaces}
+              workspacesLoading={workspacesLoading}
               defaultAI={settings?.backend}
               onDefaultAISaved={() =>
                 getJson<RuntimeSettingsSnapshot>('/api/runtime-settings')
@@ -657,12 +692,14 @@ export function Settings() {
             />
             <TeamSettings />
 
-            <section className="settings-card" aria-labelledby="settings-channel-title">
+            <section
+              id="channels"
+              className="settings-card"
+              aria-labelledby="settings-channel-title"
+              tabIndex={-1}
+            >
               <div className="settings-card-heading">
-                <div>
-                  <h2 id="settings-channel-title">チャンネル固有設定</h2>
-                  <p>DiscordまたはSlackのチャンネル名を選んで上書きします。</p>
-                </div>
+                <h2 id="settings-channel-title">チャンネル固有設定</h2>
                 <ApplyBadge mode="immediate" />
               </div>
               <div className="settings-target-row">
@@ -771,34 +808,34 @@ export function Settings() {
                       </select>
                       <small>現在: {channelSettings?.notify?.effective || '—'}</small>
                     </label>
-                    <label>
-                      <span>スレッド返信</span>
-                      <select
-                        value={channelSettings?.threadMode?.value || 'inherit'}
-                        onChange={(event) => void updateChannel('threadmode', event.target.value)}
-                        disabled={
-                          !channelId || channelSettingsLoading || saving === 'channel-threadmode'
-                        }
-                      >
-                        <option value="inherit">起動時設定を継承</option>
-                        <option value="on">ON</option>
-                        <option value="off">OFF</option>
-                      </select>
-                      <small>
-                        現在: {channelSettings?.threadMode?.effective.toUpperCase() || '—'}
-                      </small>
-                    </label>
                   </>
                 ) : null}
+                <label>
+                  <span>スレッド返信</span>
+                  <select
+                    value={channelSettings?.threadMode?.value || 'inherit'}
+                    onChange={(event) => void updateChannel('threadmode', event.target.value)}
+                    disabled={
+                      !channelId || channelSettingsLoading || saving === 'channel-threadmode'
+                    }
+                  >
+                    <option value="inherit">起動時設定を継承</option>
+                    <option value="on">ON</option>
+                    <option value="off">OFF</option>
+                  </select>
+                  <small>現在: {channelSettings?.threadMode?.effective.toUpperCase() || '—'}</small>
+                </label>
               </div>
             </section>
 
-            <section className="settings-card" aria-labelledby="settings-response-title">
+            <section
+              id="response"
+              className="settings-card"
+              aria-labelledby="settings-response-title"
+              tabIndex={-1}
+            >
               <div className="settings-card-heading">
-                <div>
-                  <h2 id="settings-response-title">応答</h2>
-                  <p>変更後の新しい応答から使われます。</p>
-                </div>
+                <h2 id="settings-response-title">応答</h2>
                 <ApplyBadge mode="immediate" />
               </div>
               <div className="settings-row">
@@ -854,14 +891,13 @@ export function Settings() {
             </section>
 
             <section
+              id="connections"
               className="settings-card settings-startup"
               aria-labelledby="settings-connection-title"
+              tabIndex={-1}
             >
               <div className="settings-card-heading">
-                <div>
-                  <h2 id="settings-connection-title">接続とAPIキー</h2>
-                  <p>新しい値を安全な秘密情報ストアへ保存します。保存済みの値は表示しません。</p>
-                </div>
+                <h2 id="settings-connection-title">接続とAPIキー</h2>
                 <ApplyBadge mode="restart" />
               </div>
               {connectionsLoading ? (
@@ -923,8 +959,16 @@ export function Settings() {
                       <div className="settings-secret-row" key={field.key}>
                         <div className="settings-secret-label">
                           <span>{field.label}</span>
-                          <strong className={field.configured ? 'configured' : ''}>
-                            {field.configured ? '設定済み' : '未設定'}
+                          <strong
+                            className={
+                              field.configured && !field.overriddenByEmptyEnv ? 'configured' : ''
+                            }
+                          >
+                            {field.overriddenByEmptyEnv
+                              ? '保存済み・空欄の環境設定で無効'
+                              : field.configured
+                                ? '設定済み'
+                                : '未設定'}
                           </strong>
                         </div>
                         <div className="settings-secret-control">
@@ -962,27 +1006,38 @@ export function Settings() {
               </p>
             </section>
 
-            {startupGroups.map((group) => (
-              <details className="settings-card settings-startup" key={group.id}>
-                <summary className="settings-card-heading">
-                  <div>
-                    <h2>{group.label}の起動設定</h2>
-                    <p>{group.settings.length}項目。保存後、xangiの再起動で反映します。</p>
-                  </div>
-                  <ApplyBadge mode="restart" />
-                </summary>
-                <div className="settings-startup-fields">
-                  {group.settings.map((setting) => (
-                    <StartupField
-                      key={setting.key}
-                      setting={setting}
-                      saving={saving === setting.key}
-                      onSave={(value) => void updateStartup(setting.key, value)}
-                    />
-                  ))}
-                </div>
-              </details>
-            ))}
+            {startupGroups.length > 0 && (
+              <section
+                id="startup"
+                className="settings-startup-section"
+                aria-labelledby="settings-startup-title"
+                tabIndex={-1}
+              >
+                <h2 id="settings-startup-title">起動設定</h2>
+                {startupGroups.map((group) => (
+                  <details
+                    id={`startup-${group.id}`}
+                    className="settings-card settings-startup"
+                    key={group.id}
+                  >
+                    <summary className="settings-card-heading">
+                      <h3>{group.label}の起動設定</h3>
+                      <ApplyBadge mode="restart" />
+                    </summary>
+                    <div className="settings-startup-fields">
+                      {group.settings.map((setting) => (
+                        <StartupField
+                          key={setting.key}
+                          setting={setting}
+                          saving={saving === setting.key}
+                          onSave={(value) => void updateStartup(setting.key, value)}
+                        />
+                      ))}
+                    </div>
+                  </details>
+                ))}
+              </section>
+            )}
           </div>
         ) : null}
       </main>
@@ -1001,8 +1056,13 @@ export function Settings() {
         confirmLabel="登録解除"
         busyLabel="解除中…"
         busy={saving === 'workspace-remove'}
+        error={workspaceRemoveError}
+        variant="danger"
         onCancel={() => {
-          if (saving !== 'workspace-remove') setWorkspaceToRemove(undefined);
+          if (saving !== 'workspace-remove') {
+            setWorkspaceToRemove(undefined);
+            setWorkspaceRemoveError('');
+          }
         }}
         onConfirm={() => void unregisterWorkspace()}
       />

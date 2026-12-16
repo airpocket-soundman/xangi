@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 
 const COLLAPSED_KEY = 'xangi.chat.projectsCollapsed';
 
@@ -10,12 +10,20 @@ interface SidebarProject {
 export function SidebarProjects({
   projects,
   activeId,
+  agentActive,
+  agents,
+  lifecycleFilter,
+  onLifecycleFilterChange,
   onSelect,
   onCreate,
   onEdit,
 }: {
   projects: SidebarProject[];
   activeId: string;
+  agentActive?: boolean;
+  agents?: ReactNode;
+  lifecycleFilter: 'all' | 'open' | 'closed';
+  onLifecycleFilterChange: (value: 'all' | 'open' | 'closed') => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
   onEdit: (id: string) => void;
@@ -38,11 +46,25 @@ export function SidebarProjects({
       <button
         type="button"
         className="sidebar-all-chats"
-        aria-pressed={!activeId}
+        aria-pressed={!activeId && !agentActive}
         onClick={() => onSelect('')}
       >
         すべての会話
       </button>
+      <label className="sidebar-lifecycle-filter">
+        <span>会話の状態</span>
+        <select
+          value={lifecycleFilter}
+          onChange={(event) =>
+            onLifecycleFilterChange(event.target.value as 'all' | 'open' | 'closed')
+          }
+        >
+          <option value="all">すべて</option>
+          <option value="open">未完了</option>
+          <option value="closed">完了</option>
+        </select>
+      </label>
+      {agents}
       <div className="sidebar-section-heading">
         <h2>
           <button

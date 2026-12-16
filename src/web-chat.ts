@@ -1,3 +1,36 @@
+import { sharedDelegationDefaults } from './agent-connection-work.js';
+import {
+  proxyConnectionSession,
+  connectionApiHeader,
+  isConnectionSessionRoute,
+  closeConnectionWaiting,
+  privateWorkChannelRoute,
+  requestDedicatedWorkChannel,
+} from './agent-connection-http.js';
+import { connectionSessionId, connectionSessionRef } from './connection-session-id.js';
+import { AgentConnectionStore } from './agent-connections.js';
+import {
+  workChannelConnection,
+  sameWorkChannel,
+  type ConnectionRoute,
+  type WorkChannel,
+} from './agent-work-channel-routing.js';
+import {
+  agentConnectionMonitor,
+  installAgentConnectionMonitorWorker,
+} from './agent-connection-monitor.js';
+import { executeWebSelection } from './web-command-selection.js';
+import { parentHistorySnapshot } from './agent-context.js';
+import { serveWebAsset } from './web-assets.js';
+import { RevisionCache } from './revision-cache.js';
+import {
+  AVATAR_BODY_LIMIT,
+  findAgentAvatar,
+  removeAgentAvatar,
+  saveAgentAvatar,
+} from './web-agent-avatar.js';
+import { agentPetCreationPrompt, findAgentPet } from './web-agent-pet.js';
+import { sessionExecutionOrigin } from './session-source.js';
 import type { PlatformCompletionRefs } from './platform-completion.js';
 import { answerUserInput, listUserInputs, requestUserInput } from './user-input.js';
 import { configuredChannelsSnapshot } from './configured-channels.js';
@@ -13,6 +46,8 @@ import { validateTeamAssignments } from './teams.js';
 import { registerTeamRunner } from './team-runner.js';
 import {
   agentWorkChannel,
+  channelAgent,
+  projectSessionAgent,
   registerAgentSelection,
   removeRegisteredTeam,
   removeRegisteredAgent,
@@ -22,7 +57,7 @@ import {
 } from './agent-selection.js';
 import { DocumentAttachments, AttachmentError, attachmentPaths } from './document-attachments.js';
 import { registerProjectAgents } from './project-agent-command.js';
-import { ProjectCatalog } from './project-catalog.js';
+import { ProjectCatalog, type SharedProject } from './project-catalog.js';
 import {
   ExtensionFavorites,
   parseFavoriteAction,
@@ -41,15 +76,18 @@ import {
   ConversationError,
   DeliveryUnavailable,
 } from './conversation-service.js';
-import { conversationBusy } from './conversation-locks.js';
+import { conversationBusy, subscribeConversationReservations } from './conversation-locks.js';
 import { resolveRunningSession } from './running-session-context.js';
 import { createLinkedConversation, forgetLinkedConversation } from './conversation-creation.js';
+import { newSessionWorkspaceId } from './session-workspace.js';
 import { buildAttachmentResult, buildPromptWithAttachments } from './file-utils.js';
 import { createServer } from 'http';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
   readFileSync,
+  watch,
+  type FSWatcher,
   writeFileSync,
   existsSync,
   readdirSync,
@@ -148,16 +186,14 @@ import {
   hasUsableModelForEffort,
   supportsEffort,
 } from './backend-effort.js';
-import { ScheduleRunError, type Platform, type Scheduler } from './scheduler.js';
+import { ScheduleRunError, type Platform, type Schedule, type Scheduler } from './scheduler.js';
 import {
   parseWebScheduleInput,
-  scheduleForWebResponse,
+  parseWebScheduleDestination,
   WEB_SCHEDULE_NEW_SESSION_ID,
 } from './web-schedules.js';
 import type { Skill } from './skills.js';
-import { canSelfRestart, getSelfLifecyclePermission } from './self-lifecycle.js';
 import { processManager } from './process-manager.js';
-import { requestProcessRestart } from './restart-process.js';
 import { executeWebCommand, getWebCommandDefinitions } from './web-slash-commands.js';
 import { WorkspaceBrowser, WorkspaceBrowserError } from './workspace-browser.js';
 import { prependWebProjectPrompt, WebProjectError, normalizeAgentOptions } from './web-projects.js';
@@ -173,10 +209,21 @@ import {
   uninstallDevelopmentExtension,
 } from './extension-catalog.js';
 import {
+  createCommunityCatalogReader,
+  findCommunityExtension,
+} from './community-extension-catalog.js';
+import {
+  isGitCommitSha,
   parsePublicGitHubRepositoryUrl,
   preparePublicGitHubExtension,
 } from './extension-repository.js';
-import { loadExtensionManifest, resolveExtensionAgentBackend } from './extensions.js';
+import {
+  isExtensionId,
+  listExtensions,
+  loadExtensionManifest,
+  resolveExtensionAgentBackend,
+} from './extensions.js';
+import { readExtensionIcon } from './extension-icon.js';
 import { createExtensionUpdateRequest } from './extension-update.js';
 import type { WorkspaceEntry, WorkspaceRegistry } from './workspace-registry.js';
 import { AgentRunError, AgentRunStore, type AgentRun } from './agent-runs.js';
@@ -209,6 +256,7 @@ import { updateBackendTool, type BackendToolUpdateResult } from './backend-auth-
 import {
   listSettingsChannelsWithTimeout,
   settingsChannelListErrorMessage,
+  type SettingsChannel,
   type SettingsChannelListers,
   type SettingsPlatform,
 } from './settings-channels.js';
@@ -241,6 +289,7 @@ const FILE_MIME_TYPES: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.aac': 'audio/aac',
   '.mp3': 'audio/mpeg',
+  '.mov': 'video/quicktime',
   '.mp4': 'video/mp4',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
@@ -315,6 +364,8 @@ function hasInternalPromptMetadata(text: string): boolean {
 }
 
 interface WebChatOptions {
+  /** Initialize shared Agent/tool services without opening an HTTP listener. */
+  initializeOnly?: boolean;
   platformTurnBusy?: (contextKey: string) => boolean;
   agentRunner: AgentRunner;
   /**
@@ -328,6 +379,7 @@ interface WebChatOptions {
   config?: Config;
   resolver?: BackendResolver;
   scheduler?: Scheduler;
+  discordScheduleSettingsChannelId?: (channelId: string) => string | undefined;
   destinationLabelResolverRef?: {
     current?: (platform: Platform, destinationId: string) => string | undefined;
   };
@@ -336,6 +388,12 @@ interface WebChatOptions {
   completionBridgeRefs?: PlatformCompletionRefs;
   slackRemoteInputRef?: { current?: SlackRemoteInputBridge };
   discordRemoteInputRef?: { current?: DiscordRemoteInputBridge };
+  connectionRoutes?: ConnectionRoute[];
+  validateConnectionChat?: (
+    platform: WorkChannel['platform'],
+    channelId: string,
+    projectId?: string
+  ) => SharedProject | undefined;
   host?: string;
   discoverModels?: typeof discoverBackendModels;
   extensionUpdateRequest?: typeof createExtensionUpdateRequest;
@@ -353,7 +411,11 @@ export function startWebChat(options: WebChatOptions) {
   };
   const port = resolveWebChatPort(options.port).port;
   const host = resolveWebChatHost(options.host);
-  const uiEnabled = options.uiEnabled ?? true;
+  const connectionApi = Boolean(
+    options.initializeOnly && process.env.XANGI_AGENT_CONNECTION_ID && process.send
+  );
+  const connectionKey = connectionApi ? randomBytes(32).toString('hex') : undefined;
+  const uiEnabled = (options.uiEnabled ?? true) || connectionApi;
   const workdir = process.env.WORKSPACE_PATH || process.cwd();
   const dataDir = process.env.DATA_DIR || join(workdir, '.xangi');
   const workspaceRegistry = options.workspaceRegistry;
@@ -408,6 +470,23 @@ export function startWebChat(options: WebChatOptions) {
     webUploadDir,
   ]);
   const webProjects = new ProjectCatalog(dataDir);
+  const agentConnections = new AgentConnectionStore(dataDir);
+  const dedicatedChannels = (connectionId: string, platform: WorkChannel['platform']) =>
+    requestDedicatedWorkChannel<{ channels: SettingsChannel[] }>(connectionId, platform);
+  const dedicatedForAgent = async (platform: WorkChannel['platform'], agentId: string) => {
+    const configured = workChannelConnection(await agentConnections.read(), platform, agentId);
+    if (options.connectionRoutes) {
+      let runningId: string | undefined;
+      try {
+        runningId = workChannelConnection(options.connectionRoutes, platform, agentId)?.id;
+      } catch {
+        // The stored selection is now valid but the active configuration requires a restart.
+      }
+      if (runningId !== configured?.id)
+        throw new WebProjectError('専用Botの設定を反映するには再起動が必要です', 503);
+    }
+    return configured;
+  };
   const extensionFavorites = new ExtensionFavorites(join(dataDir, 'extension-favorites.json'));
   const agentRuns = AgentRunStore.fromDataDir(dataDir);
   const parentSessionAvailable = (id: string, contextKey: string, platform?: string) => {
@@ -552,6 +631,7 @@ export function startWebChat(options: WebChatOptions) {
       }
     })()
       .then(() => {
+        invalidateSessionSnapshots();
         completionDeliveries.delete(parent);
         const next = agentRuns
           .list()
@@ -576,6 +656,7 @@ export function startWebChat(options: WebChatOptions) {
               error instanceof Error ? error.message : String(error)
             );
         }
+        invalidateSessionSnapshots();
         console.error(`[agent-run] Parent completion delivery failed for ${completed.id}:`, error);
       });
   };
@@ -634,7 +715,25 @@ export function startWebChat(options: WebChatOptions) {
       throw new AgentRunError('Projectが見つかりません', 404);
     const agentId = typeof body.agentId === 'string' ? body.agentId : undefined;
     const teamLeaderId = typeof body.teamLeaderId === 'string' ? body.teamLeaderId : undefined;
-    const execution = webProjects.execution(undefined, teamLeaderId || agentId);
+    const parentEntry = parentId ? getSessionEntry(parentId) : undefined;
+    const inheritParent = body.inheritParent === true;
+    if (inheritParent && (!parentEntry || teamLeaderId))
+      throw new AgentRunError('selfには有効な親セッションが必要です', 400);
+    let execution = webProjects.execution(undefined, teamLeaderId || agentId);
+    if (inheritParent && parentEntry) {
+      const source = sessionAgent(parentId!) || parentEntry.selectedAgentConfig;
+      const parentBackend = source
+        ? resolveAgentBackend(options.resolver, source)
+        : options.resolver.resolve(parentEntry.agentBindingKey || parentKey);
+      const sharedPrompt = parentProjectId ? webProjects.get(parentProjectId)?.prompt : undefined;
+      execution = {
+        ...(source || execution!),
+        ...parentBackend,
+        team: undefined,
+        prompt: [sharedPrompt, source?.prompt || execution?.prompt].filter(Boolean).join('\n\n'),
+        workspaceId: parentEntry.workspaceId || execution?.workspaceId || 'default',
+      };
+    }
     if (execution && body.teamSnapshot)
       execution.team = structuredClone(body.teamSnapshot) as NonNullable<typeof execution.team>;
 
@@ -653,14 +752,18 @@ You are the designated leader of Team ${delegatedTeam.name} (ID: ${delegatedTeam
 Shared instructions:
 ${delegatedTeam.prompt}`
         : '');
+    const defaults =
+      !inheritParent && (teamLeaderId || agentId) === DEFAULT_TEAM_AGENT_ID
+        ? ((await sharedDelegationDefaults()) ?? options.resolver.resolve())
+        : undefined;
     const backend = String(
-      (agentId ? execution?.backend || options.resolver.resolve().backend : body.backend) ||
+      (agentId
+        ? defaults?.backend || execution?.backend || options.resolver.resolve().backend
+        : body.backend) ||
         (body.parentContextKey
           ? options.resolver.resolve(String(body.parentContextKey)).backend
           : '')
     ).trim() as AgentBackend;
-    const defaults =
-      (teamLeaderId || agentId) === DEFAULT_TEAM_AGENT_ID ? options.resolver.resolve() : undefined;
     const modelValue = defaults ? defaults.model : agentId ? execution?.model : body.model;
     const effortValue = defaults ? defaults.effort : agentId ? execution?.effort : body.effort;
     const model = modelValue ? String(modelValue).trim() : undefined;
@@ -690,8 +793,32 @@ ${delegatedTeam.prompt}`
       (message) => new AgentRunError(message, 400)
     );
 
-    const workspace = await resolveWorkspace(agentId ? execution?.workspaceId : body.workspaceId);
+    const workspace =
+      inheritParent &&
+      parentEntry?.workspaceId &&
+      parentEntry.workspacePath &&
+      !body.workspaceOverride &&
+      workspaceRegistry
+        ? await workspaceRegistry.resolveSnapshot(
+            parentEntry.workspaceId,
+            parentEntry.workspacePath
+          )
+        : await resolveWorkspace(
+            inheritParent && typeof body.workspaceOverride === 'string'
+              ? body.workspaceOverride
+              : agentId
+                ? execution?.workspaceId
+                : body.workspaceId
+          );
+    if (inheritParent && execution) execution.workspaceId = workspace.id;
+    const history =
+      inheritParent && body.contextMode === 'history'
+        ? parentHistorySnapshot(workdir, parentId!)
+        : '';
     const appSessionId = createWebSession({
+      secret: inheritParent && parentEntry?.secret === true,
+      executionOrigin: sessionExecutionOrigin(parentId ? getSessionEntry(parentId) : undefined),
+      parentAppSessionId: parentId,
       projectId,
       selectedAgentId: agentId,
       selectedAgentConfig: execution,
@@ -702,6 +829,7 @@ ${delegatedTeam.prompt}`
     });
     const run = agentRuns.create({
       task,
+      workPresentation: { assignment: String(body.task || '') },
       backend,
       model,
       effort,
@@ -713,6 +841,10 @@ ${delegatedTeam.prompt}`
       projectId,
       agentId,
       teamId: execution?.team?.id,
+      requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
+      requestSignature:
+        typeof body.requestSignature === 'string' ? body.requestSignature : undefined,
+      contextMode: body.contextMode === 'history' ? 'history' : 'fresh',
       selfDelegation: body.selfDelegation === true,
       teamDelegation: body.teamDelegation as AgentRun['teamDelegation'],
       delegationRootId: body.delegationRootId as string | undefined,
@@ -740,6 +872,7 @@ ${delegatedTeam.prompt}`
           settingsChannelId: contextKey,
           appSessionId,
           platform: 'web' as const,
+          secret: inheritParent && parentEntry?.secret === true,
           defaultBackend: backend,
           defaultModel: model,
           defaultEffort: effort,
@@ -757,7 +890,7 @@ ${delegatedTeam.prompt}`
               run,
               agentRuns,
               agentRunner,
-              `[プラットフォーム: Web]\n${instruction ? instruction + '\n\n' : ''}${prompt}`,
+              `[プラットフォーム: Web]\n${instruction ? instruction + '\n\n' : ''}${history}${prompt}`,
               callbacks,
               nextOptions
             )
@@ -788,6 +921,7 @@ ${delegatedTeam.prompt}`
   };
   registerTeamRunner({ registry: workspaceRegistry, runs: agentRuns, resolver: options.resolver });
   registerAgentSelection(dataDir, {
+    hasConnections: (id) => agentConnections.hasAgent(id),
     catalog: webProjects,
     registry: workspaceRegistry,
     runner: agentRunner,
@@ -828,6 +962,32 @@ ${delegatedTeam.prompt}`
     if (!entry?.workspaceId || !entry.workspacePath) return resolveWorkspace();
     if (!workspaceRegistry) return resolveWorkspace();
     return workspaceRegistry.resolveSnapshot(entry.workspaceId, entry.workspacePath);
+  };
+
+  const resolveLinkedDraftWorkspace = (agentId: string, projectId?: string) => {
+    const channel = agentWorkChannel(agentId);
+    if (!channel)
+      throw new WebProjectError('担当エージェントの作業チャンネルが見つかりません', 409);
+    const project = resolveProject(projectId);
+    if (project && project.defaultAgentId !== agentId)
+      throw new WebProjectError('Projectの担当が変更されました。会話を開き直してください', 409);
+    const agent = project
+      ? projectSessionAgent(project)
+      : channelAgent(channel.platform, channel.channelId);
+    return resolveWorkspace(
+      newSessionWorkspaceId(channel.platform, channel.channelId, agent, workspaceRegistry)
+    );
+  };
+
+  const resolveLinkedSkillPrompt = async (input: string, workdir: string) => {
+    try {
+      if (!input.startsWith('/')) throw new Error('スキルコマンドを指定してください');
+      const result = await executeWebCommand(input, { workdir, skillsOnly: true });
+      if (result.kind !== 'chat') throw new Error('実行するスキルを選択してください');
+      return result.message;
+    } catch (error) {
+      throw new ConversationError(error instanceof Error ? error.message : String(error), 400);
+    }
   };
 
   const projectBackendDefault = (
@@ -960,6 +1120,7 @@ ${delegatedTeam.prompt}`
     const appSessionId =
       requestedId === WEB_SCHEDULE_NEW_SESSION_ID
         ? createWebSession({
+            executionOrigin: 'automation',
             projectId: scheduledProject?.id,
             title: job?.label,
             ...scheduledSnapshot,
@@ -987,6 +1148,7 @@ ${delegatedTeam.prompt}`
           settingsChannelId: contextKey,
           appSessionId,
           platform: 'web',
+          promptSource: job ? 'schedule' : undefined,
           defaultBackend: backendDefault?.backend,
           defaultModel: backendDefault?.model,
           defaultEffort: backendDefault?.effort,
@@ -1025,8 +1187,47 @@ ${delegatedTeam.prompt}`
 
   const scheduleInputFromBody = (body: Record<string, unknown>) =>
     parseWebScheduleInput(body, (projectId) => resolveProject(projectId)?.id);
-  const scheduleForResponse = (schedule: Parameters<typeof scheduleForWebResponse>[0]) =>
-    scheduleForWebResponse(schedule, options.destinationLabelResolverRef?.current);
+  const scheduleDestination = ({
+    platform,
+    channelId,
+  }: Pick<Schedule, 'platform' | 'channelId'>) => {
+    const destinationLabel = options.destinationLabelResolverRef?.current?.(platform, channelId);
+    const defaultLabel = webProjects.defaultAgent().name;
+    let assigneeLabel = defaultLabel;
+    try {
+      if (platform === 'discord') {
+        const settingsChannel = options.discordScheduleSettingsChannelId?.(channelId);
+        const directAgent = channelAgent('discord', channelId);
+        const hasDirectBot = options.connectionRoutes?.some(
+          (route) => route.platform === 'discord' && route.agentId === directAgent?.id
+        );
+        if (!settingsChannel && !directAgent && options.discordScheduleSettingsChannelId) {
+          assigneeLabel = 'チャンネル担当（実行時に確認）';
+        } else {
+          const agent =
+            settingsChannel && settingsChannel !== channelId && !hasDirectBot
+              ? channelAgent('discord', settingsChannel)
+              : directAgent;
+          assigneeLabel = agent?.name ?? defaultLabel;
+        }
+      } else if (platform === 'slack') {
+        assigneeLabel = channelAgent('slack', channelId.split(':', 1)[0])?.name ?? defaultLabel;
+      } else if (platform === 'web' && channelId !== WEB_SCHEDULE_NEW_SESSION_ID) {
+        assigneeLabel = sessionAgent(channelId)?.name ?? defaultLabel;
+      }
+    } catch {
+      assigneeLabel = '担当が見つかりません';
+    }
+    return { destinationLabel, assigneeLabel };
+  };
+  const scheduleForResponse = (schedule: Schedule) => ({
+    ...schedule,
+    ...scheduleDestination(schedule),
+    nextRunAt:
+      options.config?.scheduler.enabled === false
+        ? undefined
+        : options.scheduler?.nextRun(schedule),
+  });
 
   // WEB_CHAT_UPLOAD_ACCEPT: 未設定なら全許可。設定時は HTML <input accept> にそのまま渡しつつ、
   // バックエンドでも .ext 部分を抽出して拡張子検証する。MIME パターン (image/* など) は
@@ -1055,24 +1256,42 @@ ${delegatedTeam.prompt}`
   const interChatEnabled = interChatConfig.enabled;
   const eventsServerEnabled = process.env.XANGI_EVENTS_SERVER_ENABLED === 'true';
 
-  const buildSessionsResponse = (
-    query: {
-      limit?: number;
-      offset?: number;
-      cursor?: string;
-      q?: string;
-      projectId?: string;
-      agentId?: string;
-      lifecycle?: 'open' | 'closed';
-      updatedSince?: string;
-    } = {}
-  ) => {
-    const limit = Math.min(
-      SESSION_LIST_MAX_LIMIT,
-      Math.max(1, Math.floor(query.limit ?? SESSION_LIST_LIMIT))
-    );
-    const offset = Math.max(0, Math.floor(query.offset ?? 0));
-    const normalizedQuery = (query.q || '').trim().toLowerCase();
+  const transcriptMetadata = new Map<string, { revision: string; values: Map<string, unknown> }>();
+  const metadataValue = <T>(
+    id: string,
+    revision: string | undefined,
+    field: string,
+    build: () => T
+  ): T => {
+    let cached = transcriptMetadata.get(id);
+    if (!cached || cached.revision !== (revision || 'missing')) {
+      if (transcriptMetadata.size >= 10000) transcriptMetadata.clear();
+      cached = { revision: revision || 'missing', values: new Map() };
+      transcriptMetadata.set(id, cached);
+    }
+    if (!cached.values.has(field)) cached.values.set(field, build());
+    return cached.values.get(field) as T;
+  };
+  const sessionIndex = new RevisionCache<ReturnType<typeof collectSessionCandidates>>();
+  let transcriptWatcher: FSWatcher | undefined;
+  const watchTranscripts = () => {
+    if (transcriptWatcher) return;
+    try {
+      transcriptWatcher = watch(join(workdir, 'logs', 'sessions'), () =>
+        invalidateSessionSnapshots()
+      );
+      transcriptWatcher.on('error', () => {
+        transcriptWatcher?.close();
+        transcriptWatcher = undefined;
+        sessionIndex.invalidate();
+      });
+      transcriptWatcher.unref();
+    } catch {
+      /* The directory may not exist until the first turn. Expiry is the fallback. */
+    }
+  };
+  const collectSessionCandidates = () => {
+    watchTranscripts();
 
     const runBySession = new Map(agentRuns.list().map((run) => [run.appSessionId, run]));
     const allManaged = listAllSessions();
@@ -1092,9 +1311,8 @@ ${delegatedTeam.prompt}`
         isActive && s.contextKey ? agentRunner.getTimeoutState?.(s.contextKey) : undefined;
       const storedTitle = s.title || '';
       const transcriptPath = join(workdir, 'logs', 'sessions', `${s.id}.jsonl`);
-      const transcriptUpdatedAt = existsSync(transcriptPath)
-        ? statSync(transcriptPath).mtime.toISOString()
-        : undefined;
+      const transcriptStat = existsSync(transcriptPath) ? statSync(transcriptPath) : undefined;
+      const transcriptUpdatedAt = transcriptStat?.mtime.toISOString();
       const execution = latestModelExecution(s);
       // Historical sessions must not inherit today's project or CLI defaults.
       const backend = s.agent
@@ -1124,16 +1342,48 @@ ${delegatedTeam.prompt}`
         title: storedTitle && !hasInternalPromptMetadata(storedTitle) ? storedTitle : '',
         platform: s.platform,
         scope: s.scope,
+        canReopen: s.scope !== 'scheduler' && !isSecretSession(s.id),
+        executionOrigin: sessionExecutionOrigin(s),
+        parentAppSessionId: s.parentAppSessionId || runBySession.get(s.id)?.parentAppSessionId,
         contextKey: s.contextKey,
         createdAt: s.createdAt,
         updatedAt: activity?.updatedAt
           ? new Date(activity.updatedAt).toISOString()
           : transcriptUpdatedAt || s.updatedAt,
         messageCount: s.messageCount,
+        transcriptRevision: transcriptStat
+          ? `${transcriptStat.mtimeMs}:${transcriptStat.ctimeMs}:${transcriptStat.size}:${transcriptStat.ino}`
+          : undefined,
         isActive,
         isCurrent: isCurrentSession,
         lifecycle,
         agentRunStatus: runBySession.get(s.id)?.status,
+        agentWork: (() => {
+          const run = runBySession.get(s.id);
+          if (!run) return undefined;
+          const parent = run.parentAppSessionId
+            ? getSessionEntry(run.parentAppSessionId)
+            : undefined;
+          const team = parent?.selectedAgentConfig?.team || parent?.selectedAgentConfig;
+          return {
+            runId: run.id,
+            teamId: run.teamId || run.delegationTeam?.id,
+            teamName:
+              run.workPresentation?.teamName ||
+              run.delegationTeam?.name ||
+              (run.teamId ? team?.name : undefined),
+            memberId: run.teamMemberId,
+            assignment: (run.workPresentation?.assignment || run.task).slice(0, 240),
+            delivery:
+              run.delegationRootId || run.teamTurnId
+                ? 'team'
+                : run.parentDeliveryError
+                  ? 'failed'
+                  : run.parentNotifiedAt
+                    ? 'delivered'
+                    : 'pending',
+          };
+        })(),
         closedAt: s.closedAt,
         closeReason: s.closeReason,
         sessionMode:
@@ -1167,6 +1417,7 @@ ${delegatedTeam.prompt}`
       id: string;
       createdAt: string;
       updatedAt: string;
+      transcriptRevision: string;
     }> = [];
     if (existsSync(sessionsDir)) {
       for (const file of readdirSync(sessionsDir)) {
@@ -1178,12 +1429,15 @@ ${delegatedTeam.prompt}`
           id,
           createdAt: stat.birthtime.toISOString(),
           updatedAt: stat.mtime.toISOString(),
+          transcriptRevision: `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`,
         });
       }
     }
 
     const unmanaged = unmanagedCandidates.flatMap((candidate) => {
-      const title = deriveTitleFromFirstMessage(workdir, candidate.id);
+      const title = metadataValue(candidate.id, candidate.transcriptRevision, 'title', () =>
+        deriveTitleFromFirstMessage(workdir, candidate.id)
+      );
       if (!title) return [];
       return [
         {
@@ -1206,50 +1460,84 @@ ${delegatedTeam.prompt}`
       ];
     });
 
+    // Child snapshots use the same display fields, but isolated IDs/context keys.
+    // They never enter the parent's session store or credential/routing state.
+    const connectionRows = agentConnectionMonitor.sessions() as unknown as Array<
+      (typeof managed)[number] & { origin?: ReturnType<typeof deriveSessionOrigin> }
+    >;
+    const connectionsById = new Map(connectionRows.map((row) => [row.id, row]));
+    const candidates = [...managed, ...connectionRows, ...unmanaged].sort(
+      (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)
+    );
+    return { candidates, connectionsById, managedIds };
+  };
+
+  const buildSessionsResponse = (
+    query: {
+      limit?: number;
+      offset?: number;
+      cursor?: string;
+      q?: string;
+      projectId?: string;
+      agentId?: string;
+      lifecycle?: 'open' | 'closed';
+      updatedSince?: string;
+      all?: boolean;
+      monitorSince?: string;
+      includeConnections?: boolean;
+    } = {}
+  ) => {
+    const limit = Math.min(
+      SESSION_LIST_MAX_LIMIT,
+      Math.max(1, Math.floor(query.limit ?? SESSION_LIST_LIMIT))
+    );
+    const offset = Math.max(0, Math.floor(query.offset ?? 0));
+    const normalizedQuery = (query.q || '').trim().toLowerCase();
+
+    const { candidates, connectionsById, managedIds } = sessionIndex.get(collectSessionCandidates);
     const titleCache = new Map<string, string>();
-    const resolveTitle = (candidate: (typeof managed)[number] | (typeof unmanaged)[number]) => {
+    const resolveTitle = (candidate: (typeof candidates)[number]) => {
       const cached = titleCache.get(candidate.id);
       if (cached !== undefined) return cached;
       const title =
         candidate.title ||
-        deriveTitleFromFirstMessage(workdir, candidate.id) ||
+        metadataValue(candidate.id, candidate.transcriptRevision, 'title', () =>
+          deriveTitleFromFirstMessage(workdir, candidate.id)
+        ) ||
         candidate.contextKey ||
         candidate.id;
       titleCache.set(candidate.id, title);
       return title;
     };
 
-    const matching = [...managed, ...unmanaged]
-      .filter((candidate) => {
-        if (query.lifecycle && candidate.lifecycle !== query.lifecycle) return false;
-        if (query.updatedSince) {
-          const updatedAt = Date.parse(candidate.updatedAt);
-          const updatedSince = Date.parse(query.updatedSince);
-          if (
-            Number.isFinite(updatedSince) &&
-            (!Number.isFinite(updatedAt) || updatedAt < updatedSince)
-          ) {
-            return false;
-          }
-        }
-        if (query.agentId && candidate.selectedAgentId !== query.agentId) return false;
-        if (query.projectId === '__none__' && candidate.projectId) return false;
-        if (
-          query.projectId &&
-          query.projectId !== '__none__' &&
-          candidate.projectId !== query.projectId
-        ) {
-          return false;
-        }
-        if (!normalizedQuery) return true;
-        return [
-          resolveTitle(candidate),
-          candidate.id,
-          candidate.platform,
-          candidate.contextKey,
-        ].some((value) => value.toLowerCase().includes(normalizedQuery));
-      })
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+    const updatedSince = query.updatedSince ? Date.parse(query.updatedSince) : NaN;
+    const matching = candidates.filter((candidate) => {
+      if (query.includeConnections === false && connectionsById.has(candidate.id)) return false;
+      if (query.lifecycle && candidate.lifecycle !== query.lifecycle) return false;
+      if (
+        query.monitorSince &&
+        candidate.lifecycle === 'closed' &&
+        candidate.updatedAt < query.monitorSince
+      )
+        return false;
+      if (Number.isFinite(updatedSince)) {
+        const updatedAt = Date.parse(candidate.updatedAt);
+        if (!Number.isFinite(updatedAt) || updatedAt < updatedSince) return false;
+      }
+      if (query.agentId && candidate.selectedAgentId !== query.agentId) return false;
+      if (query.projectId === '__none__' && candidate.projectId) return false;
+      if (
+        query.projectId &&
+        query.projectId !== '__none__' &&
+        candidate.projectId !== query.projectId
+      ) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      return [resolveTitle(candidate), candidate.id, candidate.platform, candidate.contextKey].some(
+        (value) => value.toLowerCase().includes(normalizedQuery)
+      );
+    });
     const cursorSeparator = query.cursor?.indexOf('\t') ?? -1;
     const cursorUpdatedAt =
       cursorSeparator >= 0 ? query.cursor?.slice(0, cursorSeparator) : undefined;
@@ -1264,19 +1552,27 @@ ${delegatedTeam.prompt}`
         : matching;
     const total = matching.length;
     const pageStart = query.cursor ? 0 : offset;
-    const pageCandidates = cursorFiltered.slice(pageStart, pageStart + limit);
+    const pageCandidates = cursorFiltered.slice(
+      pageStart,
+      query.all ? undefined : pageStart + limit
+    );
     const sessions = pageCandidates.map((candidate) => ({
       ...candidate,
       title: resolveTitle(candidate),
       // Origins are display-only: avoid opening every transcript before pagination.
       origin:
-        managedIds.has(candidate.id) &&
+        connectionsById.get(candidate.id)?.origin ??
+        (managedIds.has(candidate.id) &&
         (candidate.platform === 'discord' || candidate.platform === 'slack')
-          ? deriveSessionOrigin(workdir, candidate.id)
-          : undefined,
+          ? query.all
+            ? metadataValue(candidate.id, candidate.transcriptRevision, 'origin', () =>
+                deriveSessionOrigin(workdir, candidate.id)
+              )
+            : deriveSessionOrigin(workdir, candidate.id)
+          : undefined),
     }));
     const nextOffset = offset + sessions.length;
-    const hasMore = pageStart + sessions.length < cursorFiltered.length;
+    const hasMore = !query.all && pageStart + sessions.length < cursorFiltered.length;
     const lastSession = sessions.at(-1);
 
     return {
@@ -1299,21 +1595,39 @@ ${delegatedTeam.prompt}`
 
   const sessionSnapshotListeners = new Set<() => void>();
   const stopWebStreams = new Map<string, () => void>();
+  // Keep the cancellation token alive through workspace/backend preparation and reopen.
+  const legacyChatTurns = new Map<string, AbortController>();
+  let sessionSnapshotRefresh: NodeJS.Immediate | undefined;
+  type SessionSnapshot = {
+    response: ReturnType<typeof buildSessionsResponse>;
+    json?: string;
+    rows?: Map<string, string>;
+  };
+  let sessionSnapshotPayloads: Map<string, SessionSnapshot> | undefined;
   const invalidateSessionSnapshots = () => {
-    if (sessionSnapshotListeners.size === 0) return;
-    try {
-      for (const listener of sessionSnapshotListeners) {
-        try {
-          listener();
-        } catch {
-          // A disconnected SSE client must not fail the mutation that triggered invalidation.
+    sessionIndex.invalidate();
+    if (sessionSnapshotListeners.size === 0 || sessionSnapshotRefresh) return;
+    // Token usage, title and progress may change together. Publish their latest state once,
+    // outside the mutation path, and reuse identical filtered payloads for this flush only.
+    sessionSnapshotRefresh = setImmediate(() => {
+      sessionSnapshotRefresh = undefined;
+      sessionSnapshotPayloads = new Map();
+      try {
+        for (const listener of sessionSnapshotListeners) {
+          try {
+            listener();
+          } catch {
+            // A disconnected SSE client must not fail other subscribers.
+          }
         }
+      } finally {
+        sessionSnapshotPayloads = undefined;
       }
-    } catch {
-      // Snapshot refresh is best-effort and must not fail the completed mutation.
-    }
+    });
   };
   const unsubscribeSessionChanges = subscribeSessionChanges(invalidateSessionSnapshots);
+  const unsubscribeReservations = subscribeConversationReservations(invalidateSessionSnapshots);
+  const unsubscribeConnectionMonitor = agentConnectionMonitor.subscribe(invalidateSessionSnapshots);
 
   const conversationService = uiEnabled
     ? new ConversationService({
@@ -1364,17 +1678,21 @@ ${delegatedTeam.prompt}`
             const backendChanged =
               platform === 'web' &&
               Boolean(previousSession && backend && entry.agent?.backend !== backend.backend);
-            let message = buildPromptWithAttachments(turn.message, turn.attachments);
+            let message = buildPromptWithAttachments(
+              turn.skillPrompt ?? turn.message,
+              turn.attachments
+            );
             let history = '';
             if (
               entry.resumedFromSessionId ||
               backendChanged ||
               (!previousSession && historyPrefetch.enabled)
             ) {
-              const past = readSessionMessages(
+              const past = readSessionMessagesTail(
                 workspace.path,
-                entry.resumedFromSessionId || entry.id
-              ).slice(-historyPrefetch.count);
+                entry.resumedFromSessionId || entry.id,
+                historyPrefetch.count
+              );
               history =
                 buildPrefetchedHistoryBlock(
                   (
@@ -1513,6 +1831,7 @@ ${delegatedTeam.prompt}`
                   sessionId: backendChanged ? undefined : previousSession,
                   workdir: workspace.path,
                   platform,
+                  promptSource: platform === 'web' && !completion ? 'web-user' : undefined,
                   defaultBackend: defaults?.backend,
                   defaultModel: defaults?.model,
                   defaultEffort: defaults?.effort,
@@ -1577,7 +1896,8 @@ ${delegatedTeam.prompt}`
             appSessionId: turn.appSessionId,
             text: turn.result || '',
             attachments: turn.resultAttachments || [],
-            ...(entry.platform === 'discord' && turn.source !== 'agent-completion'
+            ...((entry.platform === 'discord' || (entry.platform === 'slack' && entry.webLinked)) &&
+            turn.source !== 'agent-completion'
               ? {
                   webInput: { message: turn.message, attachments: turn.attachments },
                   assistantName: turn.assistantName,
@@ -1593,7 +1913,22 @@ ${delegatedTeam.prompt}`
       })
     : undefined;
   conversationService?.resume();
+  const petCreations = new Map<string, { sessionId: string; requestId: string; message: string }>();
 
+  const readCommunityCatalog = createCommunityCatalogReader();
+  let catalogPending: ReturnType<typeof listDevelopmentExtensionCatalog> | undefined;
+  let catalogExpires = 0;
+  const readExtensionCatalog = () => {
+    if (!catalogPending || Date.now() >= catalogExpires) {
+      catalogExpires = Date.now() + 1000;
+      catalogPending = listDevelopmentExtensionCatalog();
+      const current = catalogPending;
+      void current.catch(() => {
+        if (catalogPending === current) catalogPending = undefined;
+      });
+    }
+    return catalogPending;
+  };
   const handleExtensionMutation = async (
     req: IncomingMessage,
     res: ServerResponse,
@@ -1605,6 +1940,7 @@ ${delegatedTeam.prompt}`
     }
     try {
       await operation();
+      catalogPending = undefined;
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -1644,11 +1980,11 @@ ${delegatedTeam.prompt}`
 
   const handleProjectMutation = async (
     res: ServerResponse,
-    operation: () => Promise<{ status?: number; body: Record<string, unknown> }>
+    operation: () => Promise<{ status?: number; body: Record<string, unknown> } | void>
   ): Promise<void> => {
     try {
       const result = await operation();
-      sendJson(res, result.status ?? 200, result.body);
+      if (result) sendJson(res, result.status ?? 200, result.body);
     } catch (error) {
       const status = error instanceof WebProjectError ? error.status : 400;
       sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
@@ -1785,6 +2121,26 @@ ${delegatedTeam.prompt}`
       return;
     }
 
+    if (!connectionApi && (await proxyConnectionSession(req, res))) return;
+
+    const sessionEvents = url.match(/^\/api\/sessions\/([^/]+)\/events$/);
+    if (sessionEvents && req.method === 'GET') {
+      const entry = getSessionEntry(decodeURIComponent(sessionEvents[1]));
+      if (!entry) {
+        sendJson(res, 404, { error: '会話が見つかりません' });
+        return;
+      }
+      const threadId =
+        entry.platform === 'web' ? `web:${entry.id}` : `${entry.platform}:${entry.contextKey}`;
+      req.url = `/api/events/stream?thread_id=${encodeURIComponent(threadId)}`;
+      try {
+        handleEventsStreamRequest(req, res);
+      } finally {
+        req.url = rawUrl;
+      }
+      return;
+    }
+
     // Even Terminal compatibility API (`@evenrealities/even-terminal`)
     if (url.startsWith('/api/')) {
       try {
@@ -1848,6 +2204,7 @@ ${delegatedTeam.prompt}`
       url === '/workspace/' ||
       url === '/extensions' ||
       url === '/extensions/' ||
+      /^\/extensions\/[^/]+\/?$/.test(url) ||
       url === '/settings' ||
       url === '/settings/' ||
       /^\/chat\/[^/]+\/?$/.test(url)
@@ -1886,11 +2243,7 @@ ${delegatedTeam.prompt}`
               : extname(assetPath) === '.svg'
                 ? 'image/svg+xml'
                 : 'application/octet-stream';
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        });
-        res.end(readFileSync(assetPath));
+        await serveWebAsset(req, res, assetPath, contentType);
       } catch {
         res.writeHead(404);
         res.end('Not found');
@@ -1938,10 +2291,31 @@ ${delegatedTeam.prompt}`
     }
 
     if (url === '/api/runtime-settings/channels' && req.method === 'GET') {
-      const platform = new URL(rawUrl, 'http://localhost').searchParams.get('platform');
+      const params = new URL(rawUrl, 'http://localhost').searchParams;
+      const platform = params.get('platform');
       if (platform !== 'discord' && platform !== 'slack') {
         sendJson(res, 400, { error: 'platform must be discord or slack' });
         return;
+      }
+      const agentId = params.get('agentId');
+      if (agentId) {
+        try {
+          const connection = await dedicatedForAgent(platform, agentId);
+          if (connection) {
+            const { channels } = await dedicatedChannels(connection.id, platform);
+            sendJson(res, 200, { platform, status: 'available', channels });
+            return;
+          }
+        } catch (error) {
+          sendJson(res, 200, {
+            platform,
+            status: 'unavailable',
+            channels: [],
+            message:
+              error instanceof WebProjectError ? error.message : '専用Botの設定を確認できません',
+          });
+          return;
+        }
       }
       const enabled = options.config?.[platform]?.enabled;
       const lister = options.settingsChannelListers?.[platform as SettingsPlatform];
@@ -2157,11 +2531,26 @@ ${delegatedTeam.prompt}`
 
     // Web automation: all supported platforms can be created and edited here. Web schedules
     // create a fresh conversation for every run, optionally inside a logical Project.
-    if (url === '/api/schedules' && req.method === 'GET') {
-      if (options.config?.scheduler.enabled === false) {
-        sendJson(res, 403, { error: 'scheduler is disabled' });
-        return;
+    if (
+      options.scheduler?.executionOnly &&
+      (url === '/api/schedules' || url.startsWith('/api/schedules/'))
+    ) {
+      sendJson(res, 403, { error: '予定は本体のWeb「予定」から管理してください' });
+      return;
+    }
+    if (url === '/api/schedules/preview' && req.method === 'GET') {
+      const fields = Object.fromEntries(new URL(rawUrl, 'http://localhost').searchParams);
+      try {
+        sendJson(res, 200, scheduleDestination(parseWebScheduleDestination(fields)), {
+          'Cache-Control': 'no-store',
+        });
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
       }
+      return;
+    }
+
+    if (url === '/api/schedules' && req.method === 'GET') {
       if (!options.scheduler) {
         sendJson(res, 503, { error: 'scheduler is not available' });
         return;
@@ -2296,18 +2685,33 @@ ${delegatedTeam.prompt}`
         return;
       }
       const id = decodeURIComponent(scheduleMatch[1]);
-      const current = options.scheduler.get(id);
-      if (!current) {
-        sendJson(res, 404, { error: 'スケジュールが見つかりません' });
-        return;
-      }
       try {
         const body = await readBody(req);
-        const hasContentUpdate = ['type', 'message', 'platform', 'channelId', 'projectId'].some(
-          (key) => body[key] !== undefined
-        );
+        const current = options.scheduler.get(id);
+        if (!current) {
+          sendJson(res, 404, { error: 'スケジュールが見つかりません' });
+          return;
+        }
+        const hasContentUpdate = [
+          'type',
+          'expression',
+          'runAt',
+          'message',
+          'label',
+          'platform',
+          'channelId',
+          'sessionId',
+          'projectId',
+        ].some((key) => body[key] !== undefined);
         let schedule = hasContentUpdate
-          ? options.scheduler.update(id, scheduleInputFromBody(body))
+          ? options.scheduler.update(
+              id,
+              scheduleInputFromBody({
+                ...current,
+                ...body,
+                channelId: body.channelId ?? body.sessionId ?? current.channelId,
+              })
+            )
           : current;
         if (typeof body.enabled === 'boolean' && body.enabled !== schedule?.enabled) {
           schedule = options.scheduler.toggle(id);
@@ -2341,19 +2745,30 @@ ${delegatedTeam.prompt}`
     if (url === '/api/extension-favorites' && req.method === 'GET') {
       try {
         const entries = extensionFavorites.entries();
-        const ids = entries.map((entry) => entry.id);
-        const catalog = ids.length ? await listDevelopmentExtensionCatalog() : undefined;
-        const favorites = entries.map(({ id, displayName }) => {
-          const entry = catalog?.extensions.find((candidate) => candidate.id === id);
-          return {
-            id,
-            displayName: displayName || defaultExtensionName(entry?.displayName || id),
-            defaultDisplayName: defaultExtensionName(entry?.displayName || id),
-            available: Boolean(
-              entry?.installed && entry.uiAvailable && entry.healthy && entry.actionsAvailable
-            ),
-          };
-        });
+        // Navigation only needs installed UI metadata. Running every extension's status
+        // action here made the rail wait for the slowest extension on every page.
+        const linked = entries.length ? await listExtensions() : [];
+        const favorites = await Promise.all(
+          entries.map(async ({ id, displayName, showInSidebar }) => {
+            const item = linked.find((candidate) => candidate.id === id);
+            const manifest = item
+              ? await loadExtensionManifest(item.manifestPath, { requireEntrypoint: false }).catch(
+                  () => undefined
+                )
+              : undefined;
+            const valid = manifest?.id === id;
+            const iconPath =
+              valid && item ? await readExtensionIcon(item.manifestPath, manifest.icon) : undefined;
+            return {
+              id,
+              displayName: displayName || defaultExtensionName(valid ? manifest.displayName : id),
+              defaultDisplayName: defaultExtensionName(valid ? manifest.displayName : id),
+              showInSidebar: showInSidebar !== false,
+              available: Boolean(valid && manifest.ui),
+              ...(iconPath ? { iconPath } : {}),
+            };
+          })
+        );
         sendJson(res, 200, { favorites }, { 'Cache-Control': 'no-store' });
       } catch (error) {
         sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
@@ -2363,11 +2778,11 @@ ${delegatedTeam.prompt}`
 
     if (url === '/api/extension-favorites' && req.method === 'POST') {
       await handleExtensionMutation(req, res, async () => {
-        const { id, action, displayName } = parseFavoriteAction(
+        const { id, action, displayName, showInSidebar } = parseFavoriteAction(
           JSON.parse(await readRawBody(req, 4096))
         );
         if (action === 'add') {
-          const catalog = await listDevelopmentExtensionCatalog();
+          const catalog = await readExtensionCatalog();
           if (
             !catalog.extensions.some(
               (entry) => entry.id === id && entry.installed && entry.uiAvailable
@@ -2376,7 +2791,9 @@ ${delegatedTeam.prompt}`
             throw new Error('画面のあるインストール済み拡張を選んでください');
           }
         }
-        sendJson(res, 200, { ids: extensionFavorites.update(id, action, displayName) });
+        sendJson(res, 200, {
+          ids: extensionFavorites.update(id, action, displayName, showInSidebar),
+        });
       });
       return;
     }
@@ -2393,7 +2810,21 @@ ${delegatedTeam.prompt}`
       return;
     }
 
-    if (url === '/api/extensions/repositories' && req.method === 'POST') {
+    if (url === '/api/extensions/community' && req.method === 'GET') {
+      const catalog = await readCommunityCatalog();
+      const headers = { 'Cache-Control': 'no-store' };
+      if (catalog) {
+        sendJson(res, 200, catalog, headers);
+      } else {
+        sendJson(res, 503, { error: 'コミュニティ一覧を読み込めませんでした' }, headers);
+      }
+      return;
+    }
+
+    if (
+      (url === '/api/extensions/repositories' || url === '/api/extensions/community') &&
+      req.method === 'POST'
+    ) {
       await handleExtensionMutation(req, res, async () => {
         const raw = await readRawBody(req, 8 * 1024);
         const body = JSON.parse(raw) as unknown;
@@ -2405,17 +2836,48 @@ ${delegatedTeam.prompt}`
         ) {
           throw new Error('GitHub repository URL is required');
         }
-        const repositoryUrl = (body as Record<string, string>).url;
+        const {
+          url: repositoryUrl,
+          expectedExtensionId,
+          commitSha,
+        } = body as Record<string, unknown> & { url: string };
+        if (expectedExtensionId !== undefined && !isExtensionId(expectedExtensionId)) {
+          throw new Error('Expected extension id is invalid');
+        }
         const requestedRepository = parsePublicGitHubRepositoryUrl(repositoryUrl);
-        const source = await preparePublicGitHubExtension(repositoryUrl, {
-          reservedIds: await loadExtensionIdsReservedForRepository(
+        let approved;
+        if (url === '/api/extensions/community') {
+          if (!isExtensionId(expectedExtensionId) || !isGitCommitSha(commitSha)) {
+            throw new Error('コミュニティ拡張のIDと完全なコミットSHAが必要です');
+          }
+          const catalog = await readCommunityCatalog(true);
+          if (!catalog) throw new Error('コミュニティ一覧を読み込めませんでした');
+          approved = findCommunityExtension(
+            catalog,
+            expectedExtensionId,
             requestedRepository.repositoryUrl
-          ),
+          );
+          if (approved?.commitSha !== commitSha) {
+            throw new Error('カタログの掲載内容が変わりました。再読み込みして確認してください');
+          }
+        } else if (expectedExtensionId !== undefined || commitSha !== undefined) {
+          throw new Error('コミュニティ拡張の選択には拡張画面の再読み込みが必要です');
+        }
+        const sourceUrl = approved?.repositoryUrl ?? requestedRepository.repositoryUrl;
+        const source = await preparePublicGitHubExtension(sourceUrl, {
+          ...(approved
+            ? {
+                communityCatalog: true,
+                expectedExtensionId: approved.id,
+                expectedCommitSha: approved.commitSha,
+              }
+            : {}),
+          reservedIds: await loadExtensionIdsReservedForRepository(sourceUrl),
         });
         const extensionId = (
           await loadExtensionManifest(source.manifestPath, { requireEntrypoint: false })
         ).id;
-        const setup = await createExtensionSetupRequest(extensionId);
+        const setup = await createExtensionSetupRequest(extensionId, approved ? source : undefined);
         sendExtensionConversation(res, 'Setup', setup, { source });
       });
       return;
@@ -2556,31 +3018,54 @@ ${delegatedTeam.prompt}`
 
     // GET /api/web-commands — Web入力欄の候補と引数ヒント
     if (url === '/api/web-commands' && req.method === 'GET') {
-      const commandUrl = new URL(rawUrl, 'http://localhost');
-      const appSessionId = commandUrl.searchParams.get('appSessionId');
-      const selectedBackend = commandUrl.searchParams.get('backend') as AgentBackend | null;
-      const selectedModel = commandUrl.searchParams.get('model') || undefined;
-      const modelDiscovery =
-        selectedBackend && options.resolver?.isBackendSelectable(selectedBackend)
-          ? await (options.discoverModels ?? discoverBackendModels)(selectedBackend)
-          : undefined;
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          commands: getWebCommandDefinitions({
-            appSessionId: appSessionId || undefined,
-            workdir,
-            config: options.config,
-            resolver: options.resolver,
-            selectedBackend: modelDiscovery?.backend,
-            selectedModel,
-            modelDiscovery,
-            discoverModels: options.discoverModels,
-            scheduler: options.scheduler,
-            skillsRef: options.skillsRef,
-          }),
-        })
-      );
+      try {
+        const commandUrl = new URL(rawUrl, 'http://localhost');
+        const appSessionId = commandUrl.searchParams.get('appSessionId');
+        if (
+          !connectionApi &&
+          appSessionId &&
+          (await proxyConnectionSession(req, res, appSessionId))
+        )
+          return;
+        const skillsOnly = commandUrl.searchParams.get('skillsOnly') === 'true';
+        const agentId = skillsOnly ? commandUrl.searchParams.get('agentId') : null;
+        const commandWorkspace = appSessionId
+          ? await resolveSessionWorkspace(appSessionId)
+          : agentId
+            ? await resolveLinkedDraftWorkspace(
+                agentId,
+                commandUrl.searchParams.get('projectId') || undefined
+              )
+            : await resolveWorkspace();
+        const selectedBackend = commandUrl.searchParams.get('backend') as AgentBackend | null;
+        const selectedModel = commandUrl.searchParams.get('model') || undefined;
+        const modelDiscovery =
+          selectedBackend && options.resolver?.isBackendSelectable(selectedBackend)
+            ? await (options.discoverModels ?? discoverBackendModels)(selectedBackend)
+            : undefined;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            commands: getWebCommandDefinitions({
+              appSessionId: appSessionId || undefined,
+              workdir: commandWorkspace.path,
+              skillsOnly,
+              agents: webProjects.teamAgents(),
+              workspaces: workspaceRegistry?.list(),
+              config: options.config,
+              resolver: options.resolver,
+              selectedBackend: modelDiscovery?.backend,
+              selectedModel,
+              modelDiscovery,
+              discoverModels: options.discoverModels,
+              scheduler: options.scheduler,
+              skillsRef: options.skillsRef,
+            }),
+          })
+        );
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
       return;
     }
 
@@ -2588,6 +3073,11 @@ ${delegatedTeam.prompt}`
     if (url === '/api/web-commands' && req.method === 'POST') {
       try {
         const body = await readBody(req);
+        if (
+          !connectionApi &&
+          (await proxyConnectionSession(req, res, String(body.appSessionId || ''), body))
+        )
+          return;
         const input = String(body.input || '').trim();
         if (!input.startsWith('/')) {
           sendJson(res, 400, { error: 'command must start with /' });
@@ -2602,17 +3092,53 @@ ${delegatedTeam.prompt}`
               commandSession.selectedAgentConfig
             )
           : undefined;
+        if (commandSessionId && !commandSession) throw new Error('会話が見つかりません');
+        const commandWorkspace = commandSessionId
+          ? await resolveSessionWorkspace(commandSessionId)
+          : await resolveWorkspace();
         let result = await executeWebCommand(input, {
           appSessionId: commandSessionId,
-          workdir,
+          workdir: commandWorkspace.path,
+          agentRunner,
           config: options.config,
           resolver: options.resolver,
           backendDefault: projectBackendDefault(commandProject),
           backendDefaultSource: commandProject ? `${commandProject.name} Project設定` : undefined,
           discoverModels: options.discoverModels,
           scheduler: options.scheduler,
-          skillsRef: options.skillsRef,
+          selectionCommand: async (name, args) => {
+            const result = await executeWebSelection(name, args, {
+              appSessionId: commandSessionId,
+              catalog: webProjects,
+              registry: workspaceRegistry,
+              resolveWorkspace,
+              resolveSessionWorkspace,
+              busy: (id) => busySessions.has(id) || conversationBusy(`web-chat:${id}`),
+            });
+            if (result.kind === 'session') invalidateSessionSnapshots();
+            return result;
+          },
         });
+
+        if (
+          result.kind === 'action' &&
+          result.action === 'new' &&
+          commandSession?.platform === 'web'
+        ) {
+          const snapshot = await resolveSessionWorkspace(commandSession.id);
+          const sessionId = createWebSession({
+            projectId: commandSession.projectId,
+            selectedAgentId: commandSession.selectedAgentId,
+            selectedAgentConfig: commandSession.selectedAgentConfig,
+            workspaceId: snapshot.id,
+            workspacePath: snapshot.path,
+          });
+          const override = options.resolver?.getChannelOverride(`web-chat:${commandSession.id}`);
+          if (override)
+            options.resolver?.setChannelOverride(`web-chat:${sessionId}`, { ...override });
+          invalidateSessionSnapshots();
+          result = { kind: 'session', sessionId };
+        }
 
         if (result.kind === 'action' && result.action === 'retitle') {
           if (!commandSessionId || !commandSession || commandSession.platform !== 'web') {
@@ -2648,26 +3174,6 @@ ${delegatedTeam.prompt}`
           updateSessionTitle(commandSessionId, title);
           invalidateSessionSnapshots();
           result = { kind: 'message', message: `会話タイトルを「${title}」へ変更しました。` };
-        }
-
-        if (result.kind === 'action' && result.action === 'restart') {
-          if (!canSelfRestart(getSelfLifecyclePermission())) {
-            res.writeHead(403, { 'Content-Type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                error:
-                  '自己再起動が無効です。XANGI_SELF_LIFECYCLE=restart-only を設定してください。',
-              })
-            );
-            return;
-          }
-          if (body.confirm !== true) {
-            sendJson(res, 200, { ...result, confirmationRequired: true });
-            return;
-          }
-          sendJson(res, 200, { ...result, confirmationRequired: false });
-          requestProcessRestart(250);
-          return;
         }
 
         sendJson(res, 200, result);
@@ -2867,16 +3373,195 @@ ${delegatedTeam.prompt}`
       return;
     }
     if (url === '/api/agents' && req.method === 'GET') {
-      sendJson(
-        res,
-        200,
-        {
-          agents: webProjects
-            .teamAgents()
-            .map((agent) => ({ ...agent, workChannel: agentWorkChannel(agent.id) || null })),
-        },
-        { 'Cache-Control': 'no-store' }
+      const workspaces = new Map<string, Promise<WorkspaceEntry | undefined>>();
+      const portraits = new Map<string, string>();
+      const agents = await Promise.all(
+        webProjects.teamAgents().map(async (agent) => {
+          const workspaceId = agent.workspaceId || 'default';
+          let pending = workspaces.get(workspaceId);
+          if (!pending) {
+            pending = resolveWorkspace(workspaceId).catch(() => undefined);
+            workspaces.set(workspaceId, pending);
+          }
+          const workspace = await pending;
+          const pet = workspace && findAgentPet(workspace.path, agent.id);
+          let petPortraitUrl: string | undefined;
+          if (pet?.status === 'ready') {
+            petPortraitUrl =
+              portraits.get(pet.image) ||
+              `/api/agents/${encodeURIComponent(agent.id)}/pet/portrait?v=${pet.revision}`;
+            portraits.set(pet.image, petPortraitUrl);
+          }
+          return {
+            ...agent,
+            workChannel: agentWorkChannel(agent.id) || null,
+            avatarUrl: findAgentAvatar(dataDir, agent.id)?.url,
+            petPortraitUrl,
+          };
+        })
       );
+      sendJson(res, 200, { agents }, { 'Cache-Control': 'no-store' });
+      return;
+    }
+    const avatarMatch = url.match(/^\/api\/agents\/([^/]+)\/avatar$/);
+    if (avatarMatch && ['GET', 'PUT', 'DELETE'].includes(req.method || '')) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method !== 'GET' && !acceptsSameHostMutation(req)) {
+        sendJson(res, 403, { error: 'cross-origin settings changes are not allowed' });
+        return;
+      }
+      await handleProjectMutation(res, async () => {
+        const id = decodeURIComponent(avatarMatch[1]);
+        const exists = () => id === DEFAULT_TEAM_AGENT_ID || Boolean(webProjects.agent(id));
+        if (!exists()) throw new WebProjectError('エージェントが見つかりません', 404);
+        if (req.method === 'GET') {
+          const avatar = findAgentAvatar(dataDir, id);
+          if (!avatar) throw new WebProjectError('アバターが見つかりません', 404);
+          serveFile(req, res, avatar.file, 'image/png', undefined, {
+            'Cross-Origin-Resource-Policy': 'same-origin',
+          });
+          return;
+        }
+        if (req.method === 'DELETE') {
+          removeAgentAvatar(dataDir, id);
+          return { body: { avatarUrl: null } };
+        }
+        let input: string;
+        try {
+          input = await readRawBody(req, AVATAR_BODY_LIMIT);
+        } catch {
+          throw new WebProjectError('アバター画像が大きすぎます', 413);
+        }
+        if (!exists()) throw new WebProjectError('エージェントが見つかりません', 404);
+        const { png } = JSON.parse(input);
+        return { body: { avatarUrl: saveAgentAvatar(dataDir, id, png).url } };
+      });
+      return;
+    }
+    const agentPetMatch = url.match(/^\/api\/agents\/([^/]+)\/pet(?:\/(image|portrait|create))?$/);
+    if (agentPetMatch) {
+      const [, encodedId, action] = agentPetMatch;
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method !== 'GET' && !acceptsSameHostMutation(req)) {
+        sendJson(res, 403, { error: 'cross-origin settings changes are not allowed' });
+        return;
+      }
+      try {
+        const id = decodeURIComponent(encodedId);
+        const currentAgent = () =>
+          id === DEFAULT_TEAM_AGENT_ID ? webProjects.defaultAgent() : webProjects.agent(id);
+        const agent = currentAgent();
+        if (!agent) throw new WebProjectError('エージェントが見つかりません', 404);
+        if (req.method === 'PATCH' && !action) {
+          const { enabled } = await readBody(req);
+          if (typeof enabled !== 'boolean')
+            throw new WebProjectError('ペット表示はオンかオフを指定してください', 400);
+          if (!currentAgent()) throw new WebProjectError('エージェントが見つかりません', 404);
+          if (id === DEFAULT_TEAM_AGENT_ID) webProjects.saveDefaultAgent({ petEnabled: enabled });
+          else webProjects.saveAgent({ petEnabled: enabled }, id);
+          sendJson(res, 200, { enabled });
+          return;
+        }
+        const enabled = agent.petEnabled !== false;
+        if (!enabled && !action && req.method === 'GET') {
+          sendJson(res, 200, { enabled, status: 'hidden' });
+          return;
+        }
+        const portrait = req.method === 'GET' && action === 'portrait';
+        if (!enabled && !portrait) throw new WebProjectError('ペット表示をオンにしてください', 409);
+        const workspace = await resolveWorkspace(agent.workspaceId || 'default');
+        const latest = currentAgent();
+        if (
+          !latest ||
+          (!portrait && latest.petEnabled === false) ||
+          latest.workspaceId !== agent.workspaceId
+        )
+          throw new WebProjectError(
+            'エージェントの設定が変わりました。再読み込みしてください',
+            409
+          );
+        const pet = findAgentPet(workspace.path, id);
+        if (req.method === 'GET' && !action) {
+          const sprite =
+            pet.status === 'ready'
+              ? { name: pet.name || agent.name, imageUrl: `${url}/image?v=${pet.revision}` }
+              : {};
+          sendJson(res, 200, { enabled, status: pet.status, ...sprite });
+        } else if (req.method === 'GET' && (action === 'image' || portrait)) {
+          if (pet.status !== 'ready') throw new WebProjectError('ペット画像が見つかりません', 404);
+          serveFile(req, res, pet.image, 'image/webp', undefined, {
+            'X-Content-Type-Options': 'nosniff',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+          });
+        } else if (req.method === 'POST' && action === 'create' && conversationService) {
+          const key = JSON.stringify([id, workspace.path]);
+          const pending = petCreations.get(key);
+          if (pending) {
+            sendJson(res, 202, pending);
+            return;
+          }
+          if (pet.status !== 'missing')
+            throw new WebProjectError('ワークスペースにペットの設定があります', 409);
+          const sessionId = createWebSession({
+            title: `${latest.name}のペットを作成`,
+            selectedAgentId: id,
+            selectedAgentConfig: latest,
+            workspaceId: workspace.id,
+            workspacePath: workspace.path,
+          });
+          const requestId = randomBytes(16).toString('hex');
+          const creation = { sessionId, requestId, message: agentPetCreationPrompt(id) };
+          try {
+            conversationService.submit({
+              appSessionId: sessionId,
+              contextKey: webContextKey(sessionId),
+              requestId,
+              message: creation.message,
+              attachments: [],
+            });
+          } catch (error) {
+            closeSession(sessionId);
+            throw error;
+          }
+          petCreations.set(key, creation);
+          void conversationService.settled(sessionId, requestId).then(
+            () => petCreations.delete(key),
+            () => petCreations.delete(key)
+          );
+          sendJson(res, 202, creation);
+        } else {
+          sendJson(res, 405, { error: 'Method not allowed' });
+        }
+      } catch (error) {
+        const known = error instanceof WebProjectError || error instanceof ConversationError;
+        sendJson(res, known ? error.status : 500, {
+          error: known ? error.message : 'ペットの設定を取得・保存できませんでした',
+        });
+      }
+      return;
+    }
+    const connectionMatch = url.match(/^\/api\/agents\/([^/]+)\/connections(?:\/([^/]+))?$/);
+    if (connectionMatch && ['GET', 'POST', 'PATCH', 'DELETE'].includes(req.method || '')) {
+      await handleProjectMutation(res, async () => {
+        if (process.env.XANGI_AGENT_CONNECTION_ID)
+          throw new WebProjectError('個別接続はメインの設定画面から管理してください', 403);
+        const agentId = decodeURIComponent(connectionMatch[1]);
+        const id = connectionMatch[2] ? decodeURIComponent(connectionMatch[2]) : undefined;
+        if (agentId !== DEFAULT_TEAM_AGENT_ID && !webProjects.agent(agentId))
+          throw new WebProjectError('エージェントが見つかりません', 404);
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.method === 'GET' && !id)
+          return { body: { connections: await agentConnections.list(agentId) } };
+        if (req.method === 'DELETE' && id) {
+          await agentConnections.remove(agentId, id);
+          return { body: { ok: true, applyMode: 'restart' } };
+        }
+        if ((req.method === 'POST' && !id) || (req.method === 'PATCH' && id)) {
+          const connection = await agentConnections.save(agentId, await readBody(req), id);
+          return { status: id ? 200 : 201, body: { connection, applyMode: 'restart' } };
+        }
+        throw new WebProjectError('操作が不正です', 400);
+      });
       return;
     }
     const agentChannelMatch = url.match(/^\/api\/agents\/([^/]+)\/channel$/);
@@ -2943,6 +3628,7 @@ ${delegatedTeam.prompt}`
           throw new WebProjectError('エージェントが見つかりません', 404);
         if (req.method === 'DELETE') {
           removeRegisteredAgent(id!, webProjects, (sessionId) => busySessions.has(sessionId));
+          removeAgentAvatar(dataDir, id!);
           return { body: { ok: true } };
         }
         const body = await readBody(req);
@@ -3020,33 +3706,41 @@ ${delegatedTeam.prompt}`
       const searchParams = new URL(rawUrl, 'http://localhost').searchParams;
       const requestedLimit = Number(searchParams.get('limit'));
       const requestedOffset = Number(searchParams.get('offset'));
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify(
-          buildSessionsResponse({
-            limit:
-              Number.isFinite(requestedLimit) && requestedLimit > 0
-                ? requestedLimit
-                : SESSION_LIST_LIMIT,
-            offset: Number.isFinite(requestedOffset) && requestedOffset >= 0 ? requestedOffset : 0,
-            cursor: searchParams.get('cursor') || undefined,
-            q: searchParams.get('q') || '',
-            projectId: searchParams.get('projectId') || undefined,
-            agentId: searchParams.get('agentId') || undefined,
-            lifecycle:
-              searchParams.get('lifecycle') === 'open' || searchParams.get('lifecycle') === 'closed'
-                ? (searchParams.get('lifecycle') as 'open' | 'closed')
-                : undefined,
-            updatedSince: searchParams.get('updatedSince') || undefined,
-          })
-        )
+      const started = performance.now();
+      const payload = JSON.stringify(
+        buildSessionsResponse({
+          limit:
+            Number.isFinite(requestedLimit) && requestedLimit > 0
+              ? requestedLimit
+              : SESSION_LIST_LIMIT,
+          offset: Number.isFinite(requestedOffset) && requestedOffset >= 0 ? requestedOffset : 0,
+          cursor: searchParams.get('cursor') || undefined,
+          q: searchParams.get('q') || '',
+          projectId: searchParams.get('projectId') || undefined,
+          agentId: searchParams.get('agentId') || undefined,
+          includeConnections: searchParams.get('includeConnections') !== 'false',
+          lifecycle:
+            searchParams.get('lifecycle') === 'open' || searchParams.get('lifecycle') === 'closed'
+              ? (searchParams.get('lifecycle') as 'open' | 'closed')
+              : undefined,
+          updatedSince: searchParams.get('updatedSince') || undefined,
+        })
       );
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Server-Timing': `sessions;dur=${(performance.now() - started).toFixed(2)}`,
+      });
+      res.end(payload);
       return;
     }
 
     // GET /api/sessions/stream — Monitor/Web Chat 共通の軽量更新通知。
     // 初期 snapshot を即返し、その後は turn の境界イベントだけを差分送信する。
     if (url === '/api/sessions/stream' && req.method === 'GET') {
+      const streamParams = new URL(rawUrl, 'http://localhost').searchParams;
+      const changesMode = streamParams.get('mode') === 'changes';
+      const monitorSince = streamParams.get('updatedSince') || undefined;
+      let previousRows: Map<string, string> | undefined;
       const streamAgentId =
         new URL(rawUrl, 'http://localhost').searchParams.get('agentId') || undefined;
       const streamProjectId =
@@ -3059,7 +3753,7 @@ ${delegatedTeam.prompt}`
       });
       let closed = false;
       let backpressured = false;
-      let pendingSnapshot: string | undefined;
+      let pendingSnapshot = false;
       const writeSse = (frame: string): boolean => {
         if (closed || backpressured || res.destroyed || res.writableEnded) return false;
         try {
@@ -3071,19 +3765,48 @@ ${delegatedTeam.prompt}`
         }
       };
       const sendSnapshot = () => {
-        const payload = JSON.stringify(
-          buildSessionsResponse({ projectId: streamProjectId, agentId: streamAgentId })
-        );
+        if (closed || res.destroyed || res.writableEnded) return;
         if (backpressured) {
-          pendingSnapshot = payload;
+          // Keep only a dirty flag; reconstruct current state when the socket drains.
+          pendingSnapshot = true;
           return;
         }
-        writeSse(`event: sessions\ndata: ${payload}\n\n`);
+        const key = JSON.stringify([streamProjectId, streamAgentId, changesMode, monitorSince]);
+        let snapshot = sessionSnapshotPayloads?.get(key);
+        if (!snapshot) {
+          snapshot = {
+            response: buildSessionsResponse({
+              projectId: streamProjectId,
+              agentId: streamAgentId,
+              all: changesMode,
+              includeConnections: true,
+              monitorSince,
+            }),
+          };
+          sessionSnapshotPayloads?.set(key, snapshot);
+        }
+        if (!changesMode || !previousRows) {
+          snapshot.json ??= JSON.stringify(snapshot.response);
+          writeSse(`event: sessions\ndata: ${snapshot.json}\n\n`);
+        }
+        if (changesMode) {
+          const { sessions } = snapshot.response;
+          const rows = (snapshot.rows ??= new Map(
+            sessions.map((row) => [row.id, JSON.stringify(row)])
+          ));
+          if (previousRows) {
+            const upsert = sessions.filter((row) => previousRows!.get(row.id) !== rows.get(row.id));
+            const removed = [...previousRows.keys()].filter((id) => !rows.has(id));
+            if (upsert.length || removed.length)
+              writeSse(`event: session_changes\ndata: ${JSON.stringify({ upsert, removed })}\n\n`);
+          }
+          previousRows = rows;
+        }
       };
       const handleDrain = () => {
         backpressured = false;
         if (pendingSnapshot) {
-          pendingSnapshot = undefined;
+          pendingSnapshot = false;
           sendSnapshot();
         }
       };
@@ -3135,7 +3858,7 @@ ${delegatedTeam.prompt}`
         sessionSnapshotListeners.delete(sendSnapshot);
         res.off('drain', handleDrain);
         pendingActivityThreads.clear();
-        pendingSnapshot = undefined;
+        pendingSnapshot = false;
       };
       req.on('close', cleanup);
       res.on('close', cleanup);
@@ -3273,6 +3996,7 @@ ${delegatedTeam.prompt}`
           edited: m.edited,
           editedAt: m.editedAt,
           platformMessageId: m.platformMessageId,
+          promptSource: m.promptSource,
           usage:
             isObj || m.usage
               ? {
@@ -3314,10 +4038,15 @@ ${delegatedTeam.prompt}`
             ) ||
             appSessionId,
           platform: entry?.platform,
+          petAgentId:
+            entry?.selectedAgentConfig?.team?.leaderAgentId ||
+            (entry?.selectedAgentId?.startsWith('team:') ? undefined : entry?.selectedAgentId),
           linkedChannel: Boolean(
-            entry?.projectId && (entry.platform === 'discord' || entry.platform === 'slack')
+            (entry?.projectId || entry?.webLinked) &&
+            (entry.platform === 'discord' || entry.platform === 'slack')
           ),
           lifecycle: entry ? getSessionLifecycle(entry.id) : 'closed',
+          canReopen: Boolean(entry && entry.scope !== 'scheduler' && !isSecretSession(entry.id)),
           isActive:
             activity?.active === true || Boolean(entry && conversationBusy(entry.contextKey)),
           activity,
@@ -3423,7 +4152,21 @@ ${delegatedTeam.prompt}`
             return;
           }
           if (req.method === 'GET' && !turnRoute[4]) {
-            const turn = conversationService.lookup(id, turnRoute[3]);
+            const after = new URL(rawUrl, 'http://localhost').searchParams.get('after');
+            const controller = new AbortController();
+            const disconnected = () => controller.abort();
+            res.once('close', disconnected);
+            const turn =
+              after === null
+                ? conversationService.lookup(id, turnRoute[3])
+                : await conversationService.waitForChange(
+                    id,
+                    turnRoute[3],
+                    after,
+                    controller.signal
+                  );
+            res.off('close', disconnected);
+            if (res.destroyed) return;
             sendJson(res, turn ? 200 : 404, turn ? { turn } : { error: '受付が見つかりません' }, {
               'Cache-Control': 'no-store',
             });
@@ -3452,11 +4195,24 @@ ${delegatedTeam.prompt}`
             throw new ConversationError('メッセージまたはファイルを指定してください', 400);
           if (!previous && entry.platform === 'web' && getSessionLifecycle(id) === 'closed')
             throw new ConversationError('Session is closed', 409);
+          if (body.skill !== undefined && (body.skill !== true || entry.platform === 'web'))
+            throw new ConversationError('連携会話のスキル指定が不正です', 400);
+          if (previous && Boolean(previous.skillPrompt) !== (body.skill === true))
+            throw new ConversationError('同じrequestIdに異なる入力は送信できません', 409);
+          const skillPrompt =
+            body.skill === true
+              ? (previous?.skillPrompt ??
+                (await resolveLinkedSkillPrompt(
+                  body.message.trim(),
+                  (await resolveSessionWorkspace(id)).path
+                )))
+              : undefined;
           const turn = conversationService.submit({
             appSessionId: id,
             requestId: body.requestId,
             contextKey: entry.contextKey,
             message: body.message.trim(),
+            ...(skillPrompt === undefined ? {} : { skillPrompt }),
             attachments,
           });
           sendJson(res, 202, { turn });
@@ -3474,43 +4230,147 @@ ${delegatedTeam.prompt}`
       return;
     }
 
+    const privateWorkRoute = connectionApi ? privateWorkChannelRoute(url) : undefined;
+    if (privateWorkRoute) {
+      const { platform, method } = privateWorkRoute;
+      try {
+        const lister = options.settingsChannelListers?.[platform];
+        const bridge =
+          platform === 'discord'
+            ? options.discordRemoteInputRef?.current
+            : options.slackRemoteInputRef?.current;
+        if (!lister || !bridge?.createSession)
+          throw new WebProjectError('専用Botの接続が利用できません', 503);
+        if (method === 'GET') {
+          sendJson(res, 200, { channels: await listSettingsChannelsWithTimeout(lister) });
+          return;
+        }
+        const body = await readBody(req);
+        if (
+          (body.projectId !== undefined && typeof body.projectId !== 'string') ||
+          typeof body.channelId !== 'string' ||
+          typeof body.title !== 'string' ||
+          !body.title.trim()
+        )
+          throw new WebProjectError('会話の作成情報が不正です', 400);
+        if (!(await lister()).some((channel) => channel.id === body.channelId))
+          throw new WebProjectError('専用Botがこのチャンネルで会話を開始できません', 409);
+        if (!options.validateConnectionChat)
+          throw new WebProjectError('専用Botの接続が利用できません', 503);
+        const project = options.validateConnectionChat(platform, body.channelId, body.projectId);
+        const result = await bridge.createSession(body.channelId, body.title, project);
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (error) {
+        sendJson(res, error instanceof WebProjectError ? error.status : 502, {
+          error:
+            error instanceof WebProjectError
+              ? error.message
+              : '専用Botで会話を作成できませんでした',
+        });
+      }
+      return;
+    }
+
     // POST /api/sessions — 新規 Web セッション（既存セッションはそのまま並存）
     if (url === '/api/sessions' && req.method === 'POST') {
       try {
         const body = await readBody(req);
+        if (
+          body.executionOrigin !== undefined &&
+          body.executionOrigin !== 'manual' &&
+          body.executionOrigin !== 'automation'
+        )
+          throw new WebProjectError('executionOrigin must be manual or automation', 400);
+        if (
+          body.parentAppSessionId !== undefined &&
+          (typeof body.parentAppSessionId !== 'string' || !getSessionEntry(body.parentAppSessionId))
+        )
+          throw new WebProjectError('parentAppSessionId must identify an existing session', 400);
         if (body.secret !== undefined && typeof body.secret !== 'boolean')
           throw new WebProjectError('secret must be a boolean', 400);
+        if (body.mode !== undefined && body.mode !== 'linked')
+          throw new WebProjectError('mode must be linked', 400);
         const project = resolveProject(body.projectId);
-        if (project?.channel && body.secret !== true) {
+        if (body.mode === 'linked' && body.secret === true)
+          throw new WebProjectError('シークレット会話はWeb専用です', 409);
+        if (body.mode === 'linked') {
           if (typeof body.message !== 'string' || !body.message.trim())
             throw new WebProjectError('最初のメッセージを入力してください', 400);
-          const { platform, channelId } = project.channel;
-          const bridge =
-            platform === 'discord'
-              ? options.discordRemoteInputRef?.current
-              : options.slackRemoteInputRef?.current;
-          if (!bridge?.createSession)
-            throw new WebProjectError(`${platform}接続が利用できません`, 503);
-          const lister = options.settingsChannelListers?.[platform];
-          if (!lister || !(await lister()).some((c) => c.id === channelId))
+          const agentId = project
+            ? project.defaultAgentId
+            : typeof body.agentId === 'string'
+              ? body.agentId.trim()
+              : undefined;
+          if (!agentId)
+            throw new WebProjectError('連携会話を始めるには担当を選択してください', 409);
+          const workChannel = agentWorkChannel(agentId);
+          if (!workChannel)
+            throw new WebProjectError('担当エージェントの作業チャンネルを設定してください', 409);
+          const { platform, channelId } = workChannel;
+          if (
+            (body.expectedAgentId !== undefined && body.expectedAgentId !== agentId) ||
+            (body.expectedChannel !== undefined &&
+              !sameWorkChannel(workChannel, body.expectedChannel))
+          )
             throw new WebProjectError(
-              '接続先チャンネルを確認できません。Project設定を確認してください',
+              '担当または作業チャンネルが変更されました。会話を開き直してください',
               409
             );
-          const create = () =>
-            bridge.createSession!(
-              channelId,
-              truncateSessionTitle(body.message.trim().replace(/\s+/g, ' '))
-            );
+          if (body.skill !== undefined) {
+            if (body.skill !== true)
+              throw new WebProjectError('連携会話のスキル指定が不正です', 400);
+            const workspace = await resolveLinkedDraftWorkspace(agentId, project?.id);
+            await resolveLinkedSkillPrompt(body.message.trim(), workspace.path);
+          }
+          const title = truncateSessionTitle(body.message.trim().replace(/\s+/g, ' '));
+          const connection = await dedicatedForAgent(platform, agentId);
+          let create: () => Promise<{ sessionId: string }>;
+          if (connection) {
+            const { channels } = await dedicatedChannels(connection.id, platform);
+            if (!channels.some((channel) => channel.id === channelId))
+              throw new WebProjectError(
+                '専用Botがこのチャンネルで会話を開始できません。作業チャンネルとBotの権限を確認してください',
+                409
+              );
+            create = async () => {
+              const result = await requestDedicatedWorkChannel<{ sessionId: string }>(
+                connection.id,
+                platform,
+                { projectId: project?.id, channelId, title }
+              );
+              return { sessionId: connectionSessionId(connection.id, result.sessionId) };
+            };
+          } else {
+            const bridge =
+              platform === 'discord'
+                ? options.discordRemoteInputRef?.current
+                : options.slackRemoteInputRef?.current;
+            if (!bridge?.createSession)
+              throw new WebProjectError(`${platform}接続が利用できません`, 503);
+            const lister = options.settingsChannelListers?.[platform];
+            if (!lister || !(await lister()).some((c) => c.id === channelId))
+              throw new WebProjectError('作業チャンネルとBotの権限を確認してください', 409);
+            if (
+              (await dedicatedForAgent(platform, agentId)) ||
+              !sameWorkChannel(workChannel, agentWorkChannel(agentId)) ||
+              (project && resolveProject(project.id)?.defaultAgentId !== agentId)
+            )
+              throw new WebProjectError(
+                '担当または作業チャンネルが変更されました。会話を開き直してください',
+                409
+              );
+            create = () => bridge.createSession!(channelId, title, project);
+          }
           const result =
             body.requestId === undefined
               ? await create()
               : await createLinkedConversation(
                   join(dataDir, 'conversation-creations'),
                   body.requestId,
-                  project.id,
+                  project?.id || `agent:${agentId}`,
                   body.message.trim(),
-                  create
+                  create,
+                  JSON.stringify([agentId, platform, channelId, connection?.id])
                 );
           invalidateSessionSnapshots();
           sendJson(res, 200, { ok: true, sessionId: result.sessionId });
@@ -3527,6 +4387,8 @@ ${delegatedTeam.prompt}`
         );
         const snapshot = { workspaceId: workspace.id, workspacePath: workspace.path };
         const newAppId = createWebSession({
+          executionOrigin: body.executionOrigin as 'manual' | 'automation' | undefined,
+          parentAppSessionId: body.parentAppSessionId as string | undefined,
           secret: body.secret === true,
           title: body.secret === true ? 'シークレット' : undefined,
           projectId: project?.id,
@@ -3752,10 +4614,14 @@ ${delegatedTeam.prompt}`
         sendJson(res, 400, { error: 'ids must be an array of non-empty session IDs' });
         return;
       }
-      const results: Array<{ id: string; status: string }> = [];
+      const uniqueIds = [...new Set(body.ids as string[])];
+      const remoteIds = uniqueIds.filter((id) => connectionSessionRef(id));
+      const results: Array<{ id: string; status: string }> = remoteIds.length
+        ? await closeConnectionWaiting(remoteIds)
+        : [];
       const targets: Parameters<typeof closeSessions>[0][number][] = [];
       // No awaits between rechecking activity and closing: a new turn cannot interleave.
-      for (const id of new Set(body.ids as string[])) {
+      for (const id of uniqueIds.filter((id) => !connectionSessionRef(id))) {
         const entry = getSessionEntry(id);
         if (!entry) {
           results.push({ id, status: 'not_found' });
@@ -3837,8 +4703,12 @@ ${delegatedTeam.prompt}`
         return;
       }
       conversationService?.cancel(targetId);
-      if (current) agentRunner.destroy?.(entry.contextKey);
-      busySessions.delete(targetId);
+      legacyChatTurns.get(targetId)?.abort(new Error('Request cancelled by user'));
+      if (current) {
+        agentRunner.cancel?.(entry.contextKey);
+        agentRunner.destroy?.(entry.contextKey);
+      }
+      if (!legacyChatTurns.has(targetId)) busySessions.delete(targetId);
       closeSession(targetId, entry.platform === 'web' ? 'web' : 'monitor');
       // closeSession already notifies the session snapshot subscribers.
       sendJson(res, 200, { ok: true, lifecycle: 'closed' });
@@ -4218,6 +5088,11 @@ ${delegatedTeam.prompt}`
       const requestReceivedAt = Date.now();
       try {
         const body = await readBody(req);
+        if (
+          !connectionApi &&
+          (await proxyConnectionSession(req, res, String(body.appSessionId || ''), body))
+        )
+          return;
         const message = (body.message || '').toString();
 
         if (!message.trim()) {
@@ -4297,6 +5172,8 @@ ${delegatedTeam.prompt}`
           return;
         }
         busySessions.add(appSessionId);
+        const turnController = new AbortController();
+        legacyChatTurns.set(appSessionId, turnController);
 
         try {
           const ctxKey = webContextKey(appSessionId);
@@ -4309,6 +5186,10 @@ ${delegatedTeam.prompt}`
             entry.selectedAgentConfig
           );
           const sessionWorkspace = await resolveSessionWorkspace(appSessionId);
+          if (turnController.signal.aborted) {
+            sendJson(res, 409, { error: 'Session was closed' });
+            return;
+          }
           const backendDefault = projectBackendDefault(project);
           const resolvedBackend = options.resolver?.resolve(ctxKey, backendDefault);
           const providerBackendChanged = Boolean(
@@ -4331,7 +5212,11 @@ ${delegatedTeam.prompt}`
             !isSecretSession(appSessionId) &&
             (hasExplicitResumeHistory || shouldPrefetchFirstTurn)
           ) {
-            const pastMessages = readSessionMessages(workdir, resumeSourceId || appSessionId);
+            const pastMessages = readSessionMessagesTail(
+              workdir,
+              resumeSourceId || appSessionId,
+              historyPrefetch.count
+            );
             const sourcePlatform = resumeSourceId
               ? getSessionEntry(resumeSourceId)?.platform
               : undefined;
@@ -4401,10 +5286,13 @@ ${delegatedTeam.prompt}`
             'Content-Type': 'text/event-stream',
             'Cache-Control': 'no-cache',
             Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
           });
+          res.flushHeaders();
           latency.markInitialReply();
 
           const sendSSE = (event: string, data: unknown) => {
+            if (turnController.signal.aborted) return;
             res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
           };
 
@@ -4495,6 +5383,7 @@ ${delegatedTeam.prompt}`
           let aiTitleStarted = false;
           const prefixTitle = truncateSessionTitle(message);
           const startTitleIfNeeded = () => {
+            if (turnController.signal.aborted) return;
             if (aiTitleStarted || options.config?.sessionTitle.mode !== 'ai') return;
             const current = getSessionEntry(appSessionId);
             if (!current || current.title) return;
@@ -4552,6 +5441,7 @@ ${delegatedTeam.prompt}`
                 onStatus: (status) => sendSSE('backend_status', { status }),
                 onTraceEvent: (event) => latency.markTraceEvent(event),
                 onComplete: (completedResult) => {
+                  if (turnController.signal.aborted) return;
                   latency.markAgentComplete();
                   if (resumeSourceId) {
                     clearResumedFromSessionId(appSessionId);
@@ -4571,10 +5461,12 @@ ${delegatedTeam.prompt}`
                 },
               },
               {
+                signal: turnController.signal,
                 sessionId,
                 channelId: ctxKey,
                 appSessionId,
                 platform: 'web',
+                promptSource: 'web-user',
                 defaultBackend: backendDefault?.backend,
                 defaultModel: backendDefault?.model,
                 defaultEffort: backendDefault?.effort,
@@ -4585,7 +5477,7 @@ ${delegatedTeam.prompt}`
               }
             );
 
-            if (unregisterStreamFinalizer.isFinalized()) {
+            if (turnController.signal.aborted || unregisterStreamFinalizer.isFinalized()) {
               latency.finish('cancelled');
               return;
             }
@@ -4639,7 +5531,7 @@ ${delegatedTeam.prompt}`
             latency.finish('complete');
           } catch (err) {
             latency.markAgentComplete();
-            if (unregisterStreamFinalizer.isFinalized()) {
+            if (turnController.signal.aborted || unregisterStreamFinalizer.isFinalized()) {
               latency.finish('cancelled');
               return;
             }
@@ -4659,6 +5551,7 @@ ${delegatedTeam.prompt}`
             res.end();
           }
         } finally {
+          legacyChatTurns.delete(appSessionId);
           busySessions.delete(appSessionId);
         }
       } catch (err) {
@@ -4675,6 +5568,17 @@ ${delegatedTeam.prompt}`
     res.end('Not found');
   };
   const server = createServer((req, res) => {
+    if (
+      connectionApi &&
+      (req.headers[connectionApiHeader] !== connectionKey ||
+        !(
+          isConnectionSessionRoute((req.url || '/').split('?')[0]) ||
+          (req.method && privateWorkChannelRoute(req.url || '/')?.method === req.method)
+        ))
+    ) {
+      sendJson(res, 403, { error: 'Private connection API' });
+      return;
+    }
     void handleRequest(req, res).catch((error: unknown) => {
       if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {
@@ -4687,12 +5591,42 @@ ${delegatedTeam.prompt}`
     });
   });
 
+  const unsubscribeIndexActivity = subscribeActivity(() => sessionIndex.invalidate());
+  server.on('close', unsubscribeIndexActivity);
+  server.on('close', () => transcriptWatcher?.close());
   server.on('close', unsubscribeSessionChanges);
+  server.on('close', unsubscribeReservations);
+  server.on('close', unsubscribeConnectionMonitor);
+  server.on('close', () => {
+    if (sessionSnapshotRefresh) clearImmediate(sessionSnapshotRefresh);
+  });
   server.on('close', () => conversationService?.close());
   server.on('close', () => clearInterval(parentWatch));
 
   attachExtensionWebSockets(server, resolveDevelopmentExtensionService, uiEnabled);
 
+  if (options.initializeOnly) {
+    if (process.env.XANGI_AGENT_CONNECTION_ID) {
+      const stopMonitor = installAgentConnectionMonitorWorker(() => {
+        sessionIndex.invalidate();
+        return buildSessionsResponse({ all: true }).sessions.filter((row) =>
+          Boolean(getSessionEntry(row.id))
+        );
+      });
+      server.on('close', stopMonitor);
+      if (connectionApi)
+        server.listen(0, '127.0.0.1', () => {
+          const address = server.address();
+          if (address && typeof address === 'object')
+            process.send?.({
+              type: 'agent-connection-api-ready',
+              port: address.port,
+              key: connectionKey,
+            });
+        });
+    }
+    return server;
+  }
   server.listen(port, host, () => {
     // 冒頭行も実際に到達できる URL に合わせる（specific IP bind なら localhost は誤誘導）。
     if (uiEnabled) {
