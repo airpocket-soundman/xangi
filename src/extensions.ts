@@ -54,6 +54,7 @@ export interface ExtensionManifest {
   permissions?: string[];
   version: string;
   entrypoint: string;
+  dependencies?: string[];
   runtime: ExtensionRuntime;
   startup?: ExtensionStartup;
   setup?: {
@@ -65,6 +66,7 @@ export interface ExtensionManifest {
   ui?: {
     capability: string;
     path: string;
+    composer?: { path: string; permissions?: Array<'microphone'> };
   };
   deviceIngress?: {
     capability: string;
@@ -209,6 +211,19 @@ function parseStartup(value: unknown): ExtensionStartup {
 
 export function parseExtensionManifest(value: unknown): ExtensionManifest {
   if (!isRecord(value)) throw new Error('extension manifest must be an object');
+  if (
+    value.dependencies !== undefined &&
+    (!Array.isArray(value.dependencies) ||
+      value.dependencies.some(
+        (dependency) =>
+          typeof dependency !== 'string' ||
+          !EXTENSION_ID.test(dependency) ||
+          dependency === value.id
+      ) ||
+      new Set(value.dependencies).size !== value.dependencies.length)
+  ) {
+    throw new Error('invalid extension dependencies');
+  }
   const {
     schemaVersion,
     id,
@@ -351,6 +366,25 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
       throw new Error('invalid extension UI declaration');
     }
     parsedUi = { capability: ui.capability, path: ui.path };
+    if (ui.composer !== undefined) {
+      const composer = ui.composer;
+      if (
+        !isRecord(composer) ||
+        typeof composer.path !== 'string' ||
+        !/^\/(?!\/)[A-Za-z0-9/_.-]*$/.test(composer.path) ||
+        composer.path.includes('..') ||
+        (composer.permissions !== undefined &&
+          (!Array.isArray(composer.permissions) ||
+            composer.permissions.some((permission) => permission !== 'microphone')))
+      )
+        throw new Error('invalid extension composer contribution');
+      parsedUi.composer = {
+        path: composer.path,
+        ...(composer.permissions
+          ? { permissions: [...composer.permissions] as Array<'microphone'> }
+          : {}),
+      };
+    }
   }
   let parsedAgentBackend: ExtensionManifest['agentBackend'];
   if (agentBackend !== undefined) {
@@ -386,6 +420,9 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
     version,
     entrypoint,
     runtime: { kind: 'managed-http' },
+    ...(Array.isArray(value.dependencies)
+      ? { dependencies: [...value.dependencies] as string[] }
+      : {}),
     ...(value.startup !== undefined ? { startup: parseStartup(value.startup) } : {}),
     ...(parsedSetup ? { setup: parsedSetup } : {}),
     ...(parsedUpdate ? { update: parsedUpdate } : {}),
